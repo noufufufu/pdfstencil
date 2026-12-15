@@ -1,0 +1,360 @@
+import { Box, ENTITY_KINDS } from './Box.js'
+import { near } from './axis.js'
+import { PT } from './tolerances.js'
+import { compressBoxes } from './compressBoxes.js'
+import { divideNodeVertically } from './verticalBoxes.js'
+
+function hasEntity(box) {
+  if (ENTITY_KINDS.has(box.kind) || box.kind === 'frame') return true
+  if (box.kind === 'rect' && !box.isThickLine) return true
+  return box.children?.some(hasEntity) ?? false
+}
+
+/** セル内の描画要素から横方向の隙間（gap / seam）と実体範囲を抽出する */
+function analyzeCell(cell) {
+  const occupied = cell.occupiedChildren()
+  if (!occupied.length) {
+    return { cell, innerBB: null, gaps: [], minEntityRight: Infinity, maxEntityLeft: -Infinity }
+  }
+  const byLeft = occupied.toSorted(Box.byLeft)
+  let { left, top, right, bottom } = byLeft[0]
+  let rightExplicit = byLeft[0].hasExplicitBoundary
+  const gaps = []
+  for (const box of byLeft.slice(1)) {
+    top = Math.min(top, box.top)
+    bottom = Math.max(bottom, box.bottom)
+    const explicit = box.hasExplicitBoundary
+    if (box.left > right) {
+      gaps.push({ start: right, end: box.left, seam: false })
+    } else if (rightExplicit && explicit && near(box.left, right, PT.CONTACT)) {
+      const cut = (right + box.left) / 2
+      gaps.push({ start: cut, end: cut, seam: true })
+    }
+    if (box.right > right) {
+      right = box.right
+      rightExplicit = explicit
+    } else if (box.right === right) {
+      rightExplicit ||= explicit
+    }
+  }
+  let minEntityRight = Infinity
+  let maxEntityLeft = -Infinity
+  for (const box of occupied) {
+    if (!hasEntity(box)) continue
+    minEntityRight = Math.min(minEntityRight, box.right)
+    maxEntityLeft = Math.max(maxEntityLeft, box.left)
+  }
+  return { cell, innerBB: { left, top, right, bottom }, gaps, minEntityRight, maxEntityLeft }
+}
+
+/** 2 行の間で共通して縦に貫通できる列分割ギャップを求める */
+function intersectGaps(a, b) {
+  const result = []
+  let i = 0, j = 0
+  while (i < a.length && j < b.length) {
+    const start = Math.max(a[i].start, b[j].start)
+    const end = Math.min(a[i].end, b[j].end)
+    if (start < end) {
+      result.push({ start, end, seam: false })
+    } else if (start <= end + PT.ALIGN && (a[i].seam || b[j].seam)) {
+      const cut = (start + end) / 2
+      result.push({ start: cut, end: cut, seam: true })
+    }
+    if (a[i].end < b[j].end) i++
+    else j++
+  }
+  return result
+}
+
+function validGaps(gaps, minEntityRight, maxEntityLeft) {
+  if (minEntityRight > maxEntityLeft + PT.ALIGN) return []
+  return gaps.filter(({ start, end }) => {
+    const cut = (start + end) / 2
+    return cut >= minEntityRight - PT.ALIGN && cut <= maxEntityLeft + PT.ALIGN
+  })
+}
+
+function fitsHorizontally(cell, child) {
+  return child.top >= cell.top - PT.CONTACT && child.bottom <= cell.bottom + PT.CONTACT &&
+    child.left >= cell.left - PT.ALIGN && child.right <= cell.right + PT.ALIGN
+}
+
+function divideHorizontally(children, bounds, cuts, makeCell) {
+  let left = bounds.left
+  const cells = [...cuts, bounds.right].map((right, index) => {
+    const cell = makeCell(index + 1, left, bounds.top, right, bounds.bottom)
+    left = right
+    return cell
+  })
+  const outsideCells = []
+  const byLeft = children.toSorted(Box.byLeft)
+  let index = 0
+  for (const child of byLeft) {
+    while (index + 1 < cells.length && child.left >= cells[index].right - PT.ALIGN &&
+        child.right > cells[index].right + PT.ALIGN) {
+      index++
+    }
+    const cell = cells[index]
+    if (cell.contains(child) || fitsHorizontally(cell, child)) cell.children.push(child)
+    else outsideCells.push(child)
+  }
+  for (const cell of cells) cell.children.sort(Box.readingOrder)
+  return { cells, outsideCells }
+}
+
+function buildHBoxCell(cellId, label, { cell, innerBB }, cuts) {
+  const hboxId = cellId + '/hbox'
+  const { cells, outsideCells } = divideHorizontally(cell.children ?? [], innerBB, cuts, (number, left, top, right, bottom) => new Box({
+    id: hboxId + '/cell/' + number,
+    kind: 'cell',
+    label: 'cell#' + number,
+    left, top, right, bottom,
+    children: [],
+  }))
+  const hbox = new Box({ id: hboxId, kind: 'hbox', label: 'HBox', ...innerBB, children: cells })
+  return cell.with({ id: cellId, label, children: [hbox, ...outsideCells].sort(Box.readingOrder) })
+}
+
+function buildTableCell(cellId, label, analyses, cuts) {
+  const firstCell = analyses[0].cell
+  const lastCell = analyses.at(-1).cell
+  const tableId = cellId + '/table'
+  const left = Math.min(...analyses.map(a => a.innerBB.left))
+  const right = Math.max(...analyses.map(a => a.innerBB.right))
+  const top = analyses[0].innerBB.top
+  const bottom = Math.max(...analyses.map(a => a.innerBB.bottom))
+  const outsideTable = []
+  const rows = analyses.map(({ cell }, rowIndex) => {
+    const y = rowIndex + 1
+    const rowId = tableId + '/tr/' + y
+    const rowTop = rowIndex === 0 ? top : cell.top
+    const rowBottom = rowIndex === analyses.length - 1 ? bottom : cell.bottom
+    const bounds = { left, top: rowTop, right, bottom: rowBottom }
+    const { cells, outsideCells } = divideHorizontally(cell.children ?? [], bounds, cuts, (x, cLeft, cTop, cRight, cBottom) => new Box({
+      id: rowId + '/td/' + x,
+      kind: 'td',
+      label: 'td#' + y + '-' + x,
+      left: cLeft, top: cTop, right: cRight, bottom: cBottom,
+      children: [],
+    }))
+    outsideTable.push(...outsideCells)
+    return new Box({ id: rowId, kind: 'tr', label: 'tr#' + y, ...cell.styleAttributes(), ...bounds, children: cells })
+  })
+  const table = new Box({ id: tableId, kind: 'table', label: 'Table', left, top, right, bottom, children: rows })
+  return new Box({
+    id: cellId,
+    kind: 'cell',
+    label,
+    left: firstCell.left,
+    top: firstCell.top,
+    right: firstCell.right,
+    bottom: lastCell.bottom,
+    children: [table, ...outsideTable].sort(Box.readingOrder),
+  })
+}
+
+function isLineOnlyCell(node) {
+  if (node.kind !== 'cell') return false
+  const info = node.occupiedBounds()
+  return Boolean(info && info.occupied.every(box => box.isBorderLine))
+}
+
+/** 罫線・太線だけを含む行セルを、上下でより近いデータセルへ吸収する */
+function absorbLineCells(vbox) {
+  const children = vbox.children ?? []
+  const cellIndices = []
+  children.forEach((node, index) => { if (node.kind === 'cell') cellIndices.push(index) })
+  if (cellIndices.length < 2) return vbox
+
+  const lineCells = new Set(cellIndices.filter(index => isLineOnlyCell(children[index])))
+  if (!lineCells.size) return vbox
+
+  const absorbedByTarget = new Map()
+  for (let pos = 0; pos < cellIndices.length; pos++) {
+    const index = cellIndices[pos]
+    if (!lineCells.has(index)) continue
+    const lineBounds = children[index].occupiedBounds()
+
+    let prevIndex = null
+    for (let p = pos - 1; p >= 0; p--) {
+      if (!lineCells.has(cellIndices[p])) { prevIndex = cellIndices[p]; break }
+    }
+    let nextIndex = null
+    for (let p = pos + 1; p < cellIndices.length; p++) {
+      if (!lineCells.has(cellIndices[p])) { nextIndex = cellIndices[p]; break }
+    }
+    if (prevIndex === null && nextIndex === null) continue
+
+    const prevBounds = prevIndex !== null ? children[prevIndex].occupiedBounds() : null
+    const nextBounds = nextIndex !== null ? children[nextIndex].occupiedBounds() : null
+    const upGap = prevBounds ? Math.max(0, lineBounds.top - prevBounds.bottom) : Infinity
+    const downGap = nextBounds ? Math.max(0, nextBounds.top - lineBounds.bottom) : Infinity
+    const targetIndex = upGap <= downGap ? prevIndex : nextIndex
+
+    if (!absorbedByTarget.has(targetIndex)) absorbedByTarget.set(targetIndex, [])
+    absorbedByTarget.get(targetIndex).push({ cell: children[index], bounds: lineBounds })
+  }
+
+  let cellNumber = 0
+  const updated = []
+  for (let i = 0; i < children.length; i++) {
+    if (lineCells.has(i)) continue
+    let node = children[i]
+    if (node.kind === 'cell') {
+      const absorbed = absorbedByTarget.get(i)
+      if (absorbed?.length) {
+        let { left, top, right, bottom } = node
+        for (const { cell } of absorbed) {
+          top = Math.min(top, cell.top)
+          bottom = Math.max(bottom, cell.bottom)
+        }
+        const members = node.children ?? []
+        const hasFrame = node.border || members.some(child => child.kind === 'frame')
+        node = hasFrame
+          ? node.with({ left, top, right, bottom })
+          : node.with({ left, top, right, bottom, border: true })
+      }
+      node = node.with({ label: 'cell#' + (++cellNumber) })
+    }
+    updated.push(node)
+  }
+  return vbox.with({ children: updated.sort(Box.readingOrder) })
+}
+
+/** VBox 内の連続セル群を検査し、共通列分割があれば Table、単一行なら HBox にまとめる */
+function divideVBoxChildren(vbox) {
+  const absorbed = absorbLineCells(vbox)
+  const rawChildren = (absorbed.children ?? []).map(child => child.kind === 'cell' ? compressBoxes(child) : child)
+  const nonCells = rawChildren.filter(node => node.kind !== 'cell')
+  const cells = rawChildren.filter(node => node.kind === 'cell')
+
+  const result = [...nonCells]
+  let cellNumber = 0
+  let i = 0
+  while (i < cells.length) {
+    const node = cells[i]
+    const first = analyzeCell(node)
+    let shared = first.gaps
+    let minRight = first.minEntityRight
+    let maxLeft = first.maxEntityLeft
+    let end = i + 1
+    const run = [first]
+
+    while (end < cells.length) {
+      const next = analyzeCell(cells[end])
+      const nextMinRight = Math.max(minRight, next.minEntityRight)
+      const nextMaxLeft = Math.min(maxLeft, next.maxEntityLeft)
+      const nextShared = validGaps(intersectGaps(shared, next.gaps), nextMinRight, nextMaxLeft)
+      if (!nextShared.length || (run.length >= 2 && nextShared.length < shared.length)) break
+      shared = nextShared
+      minRight = nextMinRight
+      maxLeft = nextMaxLeft
+      run.push(next)
+      end++
+    }
+
+    const number = ++cellNumber
+    const cellId = vbox.id + '/cell/' + number
+    const label = 'cell#' + number
+    if (run.length >= 2) {
+      const cuts = shared.map(({ start, end }) => (start + end) / 2)
+      result.push(buildTableCell(cellId, label, run, cuts))
+      i = end
+    } else {
+      const valid = validGaps(first.gaps, first.minEntityRight, first.maxEntityLeft)
+      if (valid.length) {
+        const cuts = valid.map(({ end }) => end)
+        result.push(buildHBoxCell(cellId, label, first, cuts))
+      } else {
+        result.push(node.with({ id: cellId, label }))
+      }
+      i++
+    }
+  }
+
+  return absorbed.with({ children: result.sort(Box.readingOrder) })
+}
+
+const splittableKinds = new Set(['page', 'cell', 'td', 'frame', 'rect'])
+
+function flattenHBox(hbox) {
+  const expanded = []
+  let changed = false
+  for (const child of hbox.children ?? []) {
+    if (child.kind !== 'cell') {
+      expanded.push(child)
+      continue
+    }
+    const compressed = compressBoxes(child)
+    if (compressed.children?.length === 1 && compressed.children[0].kind === 'hbox') {
+      const innerHBox = compressed.children[0]
+      const inherited = compressed.styleAttributes()
+      for (const innerChild of innerHBox.children ?? []) {
+        expanded.push(innerChild.kind === 'cell' ? new Box({ ...inherited, ...innerChild }) : innerChild)
+      }
+      changed = true
+    } else {
+      expanded.push(child)
+    }
+  }
+  if (!changed) return hbox
+  let number = 0
+  const renumbered = expanded.map(child =>
+    child.kind === 'cell' ? child.with({ id: hbox.id + '/cell/' + (++number), label: 'cell#' + number }) : child)
+  return hbox.with({ children: renumbered })
+}
+
+function divideRecursive(node) {
+  if (!node.children?.length || node.kind === 'text' || node.kind === 'path' || node.kind === 'thick-line') {
+    return node
+  }
+
+  if (node.isVBox) {
+    const divided = divideVBoxChildren(node)
+    return divided.with({ children: divided.children.map(divideRecursive) })
+  }
+
+  if (node.kind === 'hbox') {
+    return flattenHBox(node.with({ children: node.children.map(divideRecursive) }))
+  }
+
+  if (node.kind === 'table' || node.kind === 'tr') {
+    return node.with({ children: node.children.map(divideRecursive) })
+  }
+
+  if (splittableKinds.has(node.kind) && !node.isThickLine) {
+    const compressed = compressBoxes(node)
+    if (compressed.children?.length >= 2) {
+      // まず縦分割（VBox）を試し、できなければ横分割（HBox）を試す
+      const vertical = divideNodeVertically(compressed)
+      if (vertical !== compressed) {
+        const divided = divideVBoxChildren(vertical)
+        return divided.with({ children: divided.children.map(divideRecursive) })
+      }
+      const analysis = analyzeCell(compressed)
+      const valid = validGaps(analysis.gaps, analysis.minEntityRight, analysis.maxEntityLeft)
+      if (valid.length) {
+        const cuts = valid.map(({ end }) => end)
+        const hboxCell = buildHBoxCell(compressed.id, compressed.label, analysis, cuts)
+        const totalOccupied = (compressed.children ?? []).filter(c => !c.isUnpainted).length
+        const hbox = hboxCell.children.find(c => c.kind === 'hbox')
+        const maxCellOccupied = Math.max(
+          0,
+          ...(hbox?.children ?? [])
+            .filter(c => c.kind === 'cell')
+            .map(c => (c.children ?? []).filter(ch => !ch.isUnpainted).length),
+        )
+        if (maxCellOccupied < totalOccupied) {
+          return hboxCell.with({ children: hboxCell.children.map(divideRecursive) })
+        }
+      }
+    }
+    return compressed.with({ children: (compressed.children ?? []).map(divideRecursive) })
+  }
+
+  return node.with({ children: node.children.map(divideRecursive) })
+}
+
+export function divideHorizontalBoxes(page) {
+  return divideRecursive(page)
+}

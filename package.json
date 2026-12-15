@@ -1,0 +1,48 @@
+{
+  "name": "pdfstencil",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/pdfstencil-runtime.js",
+  "types": "./dist/pdfstencil-runtime.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/pdfstencil-runtime.d.ts",
+      "import": "./dist/pdfstencil-runtime.js"
+    }
+  },
+  "files": [
+    "dist/pdfstencil-runtime.js",
+    "dist/pdfstencil-runtime.d.ts"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "start-server": "node test-server.mjs start",
+    "stop-server": "node test-server.mjs stop",
+    "build": "vite build && npm run build:runtime && npm run build:client",
+    "build:app": "vite build",
+    "build:client": "node scripts/build-client-html.mjs",
+    "build:runtime": "node scripts/build-runtime-lib.mjs",
+    "prepare": "npm run build:runtime",
+    "preview": "vite preview",
+    "test": "npm run test:stencil && npm run test:client && npm run test:layout",
+    "test:layout": "node test/layout-snapshot.test.mjs",
+    "test:stencil": "node test/stencil.test.mjs",
+    "test:sample": "node test/sample-corpus.test.mjs",
+    "test:client": "node test/client-export.test.mjs",
+    "capture:snapshots": "node test/capture-snapshots.mjs"
+  },
+  "dependencies": {
+    "jsonata": "^2.3.0",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.11",
+    "vite": "8.3.8",
+    "vite-plugin-static-copy": "4.1.1",
+    "vue": "3.5.46"
+  }
+}
