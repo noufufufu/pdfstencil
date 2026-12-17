@@ -1,23 +1,35 @@
 <script setup>
 import { computed, watch } from 'vue'
 import { extractSimplifiedBoxes, snapCoordinates } from './layout/snap.js'
+import { createDefaultSimplifyOptions } from './layout/pipeline.js'
 
 const props = defineProps({
   rawInput: { type: Object, required: true },
   gridSize: { type: Number, default: 1 },
   showGuides: { type: Boolean, default: true },
   tofuText: { type: Boolean, default: true },
+  simplifyOptions: { type: Object, default: () => createDefaultSimplifyOptions() },
 })
 
 const emit = defineEmits(['stats'])
 
 const baseBoxes = computed(() =>
-  extractSimplifiedBoxes(props.rawInput.strings, props.rawInput.graphics)
+  extractSimplifiedBoxes(props.rawInput.strings, props.rawInput.graphics, props.simplifyOptions)
 )
 
 const snapped = computed(() =>
-  snapCoordinates(baseBoxes.value, { gridSize: props.gridSize })
+  snapCoordinates(baseBoxes.value, { ...props.simplifyOptions, gridSize: props.gridSize })
 )
+
+const visibleBoxes = computed(() => {
+  const opts = props.simplifyOptions ?? {}
+  return snapped.value.boxes.filter(box => {
+    if (box.kind === 'string') return opts.showStrings !== false
+    if (box.isBorderLine) return opts.showLines !== false
+    if (box.kind === 'frame' || box.kind === 'rect') return opts.showFrames !== false
+    return opts.showOthers !== false
+  })
+})
 
 watch(snapped, (value) => {
   emit('stats', value.stats)
@@ -62,7 +74,7 @@ function boxStyleClass(box) {
     </g>
 
     <g class="snap-boxes">
-      <g v-for="box in snapped.boxes" :key="box.id" :class="boxStyleClass(box)">
+      <g v-for="box in visibleBoxes" :key="box.id" :class="boxStyleClass(box)">
         <rect
           :x="box.left"
           :y="box.top"

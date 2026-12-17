@@ -8,9 +8,11 @@ import BoxNode from './BoxNode.vue'
 import MappingList from './MappingList.vue'
 import MappingEditor from './MappingEditor.vue'
 import SnapPreview from './SnapPreview.vue'
+import LayoutDebugPanel from './LayoutDebugPanel.vue'
+import SimplifyDebugPanel from './SimplifyDebugPanel.vue'
 
-const props = defineProps(['pdf', 'number', 'rule', 'pageRoots', 'pageRawInputs', 'gridSize'])
-const emit = defineEmits(['update:rule', 'update:grid-size', 'inspected', 'inspected-batch'])
+const props = defineProps(['pdf', 'number', 'rule', 'pageRoots', 'pageRawInputs', 'gridSize', 'layoutPipeline', 'simplifyOptions'])
+const emit = defineEmits(['update:rule', 'update:grid-size', 'update:layout-pipeline', 'update:simplify-options', 'inspected', 'inspected-batch'])
 const stage = ref(null)
 const boxPanel = ref(null)
 const mappingList = ref(null)
@@ -20,7 +22,8 @@ const status = ref('')
 const root = shallowRef(null)
 const sheet = shallowRef(null)
 const rawInput = shallowRef(null)
-const showTree = ref(false)
+const showTree = ref(true)
+const showMapping = ref(false)
 const viewMode = ref('pdf')
 const gridSteps = [0, 1, 2, 3, 5]
 const gridStepIndex = computed(() => {
@@ -52,6 +55,7 @@ const selected = shallowRef(null)
 const overlay = ref(null)
 const guideBounds = shallowRef(null)
 const treeIndex = computed(() => indexTree(root.value))
+const nodeCount = computed(() => treeIndex.value?.meta?.size ?? 0)
 const selectedPath = computed(() => absolutePath(treeIndex.value, selected.value, props.number))
 const selectedAncestors = computed(() => ancestorIds(treeIndex.value, selected.value))
 const precedingText = computed(() => precedingString(treeIndex.value, selected.value)?.label ?? '')
@@ -123,6 +127,8 @@ function rebuildLayout() {
   const prevId = selected.value?.id
   const built = buildLayout(input.strings, input.graphics, input.viewport, input.pageNumber, {
     gridSize: props.gridSize ?? 0,
+    pipeline: props.layoutPipeline,
+    snapOptions: props.simplifyOptions,
   })
   root.value = built
   emit('inspected', input.pageNumber, built, input)
@@ -265,6 +271,8 @@ async function ensureAllPagesAnalyzed() {
   analyzingAll.value = true
   analyzeProgress.value = { done: total - missing.length, total }
   const startGrid = props.gridSize ?? 0
+  const startPipeline = props.layoutPipeline
+  const startSimplify = props.simplifyOptions
   const batch = []
   try {
     for (const p of missing) {
@@ -280,6 +288,8 @@ async function ensureAllPagesAnalyzed() {
         controller.signal.throwIfAborted()
         const built = buildLayout(input.strings, input.graphics, input.viewport, input.pageNumber, {
           gridSize: props.gridSize ?? 0,
+          pipeline: props.layoutPipeline,
+          snapOptions: props.simplifyOptions,
         })
         batch.push({ pageNumber: p, rootNode: built, rawInputData: input })
         analyzeProgress.value = { done: Math.min(total, analyzeProgress.value.done + 1), total }
@@ -290,10 +300,14 @@ async function ensureAllPagesAnalyzed() {
     }
     if (batch.length && !controller.signal.aborted) {
       const currentGrid = props.gridSize ?? 0
-      if (currentGrid !== startGrid) {
+      if (currentGrid !== startGrid || props.layoutPipeline !== startPipeline || props.simplifyOptions !== startSimplify) {
         for (const item of batch) {
           const input = item.rawInputData
-          item.rootNode = buildLayout(input.strings, input.graphics, input.viewport, input.pageNumber, { gridSize: currentGrid })
+          item.rootNode = buildLayout(input.strings, input.graphics, input.viewport, input.pageNumber, {
+            gridSize: currentGrid,
+            pipeline: props.layoutPipeline,
+            snapOptions: props.simplifyOptions,
+          })
         }
       }
       emit('inspected-batch', batch)
@@ -326,7 +340,7 @@ watch(isDataView, (active) => {
   if (active) ensureAllPagesAnalyzed()
 })
 
-watch(() => props.gridSize, () => {
+watch([() => props.gridSize, () => props.layoutPipeline, () => props.simplifyOptions], () => {
   const cachedRoot = props.pageRoots?.get(props.number)
   if (cachedRoot) {
     const prevId = selected.value?.id
@@ -433,12 +447,12 @@ async function selectBox(node, { scrollTree = false, scrollSheet = true } = {}) 
   }
 }
 function handleTreePanelClick(event) {
-  if (event.target?.closest?.('button')) return
+  if (event.target?.closest?.('button, .debug-panel')) return
   selected.value = null
 }
 function handlePagePanelClick(event) {
   if (isDataView.value) return
-  if (event.target?.closest?.('.view-toolbar, .stage')) return
+  if (event.target?.closest?.('.view-toolbar, .debug-panel, .stage')) return
   selected.value = null
 }
 async function handleTreeSelect(node) {
@@ -472,12 +486,19 @@ async function handleStageClick(event) {
     return
   }
 }
+async function addSelectionToMapping() {
+  if (!showMapping.value) {
+    showMapping.value = true
+    await nextTick()
+  }
+  mappingList.value?.addFromSelection()
+}
 async function handleStageDblClick(event) {
   if (picking.value) return
   const hit = hitStringFromEvent(event)
   if (!hit) return
   await selectBox(hit, { scrollTree: true, scrollSheet: false })
-  mappingList.value?.addFromSelection()
+  await addSelectionToMapping()
 }
 async function selectPathOnPage(path) {
   if (!root.value || !path) return
@@ -487,18 +508,28 @@ async function selectPathOnPage(path) {
 </script>
 <template>
   <div class="inspector-shell">
-    <div class="inspector" :class="{ 'tree-open': showTree }">
+    <div class="inspector" :class="{ 'tree-open': showTree, 'mapping-open': showMapping }">
       <aside v-if="showTree" ref="boxPanel" class="box-panel" aria-label="BB構造" @click="handleTreePanelClick">
-        <div class="box-panel-header">
-          <h2>BB構造</h2>
-          <button class="icon-btn" aria-label="ツリーを閉じる" @click="showTree = false">×</button>
+        <div class="box-panel-tree">
+          <div class="box-panel-header">
+            <h2>BB構造</h2>
+            <button class="icon-btn" aria-label="ツリーを閉じる" @click="showTree = false">×</button>
+          </div>
+          <ul v-if="root" class="box-tree">
+            <BoxNode :key="number" :node="root" :selected="selected?.id" :ancestor-ids="selectedAncestors" @select="handleTreeSelect" />
+          </ul>
+          <p v-if="root && !root.children.length">ページの要素は見つかりませんでした。</p>
         </div>
-        <ul v-if="root" class="box-tree">
-          <BoxNode :key="number" :node="root" :selected="selected?.id" :ancestor-ids="selectedAncestors" @select="handleTreeSelect" />
-        </ul>
-        <p v-if="root && !root.children.length">ページの要素は見つかりませんでした。</p>
+        <LayoutDebugPanel
+          v-if="layoutPipeline"
+          :model-value="layoutPipeline"
+          :grid-size="gridSize ?? 0"
+          :node-count="nodeCount"
+          @update:model-value="emit('update:layout-pipeline', $event)"
+        />
       </aside>
       <MappingList
+        v-if="showMapping"
         ref="mappingList"
         :rule="rule"
         :active-pointer="activePointer"
@@ -511,11 +542,15 @@ async function selectPathOnPage(path) {
         @update:rule="emit('update:rule', $event)"
         @select-pointer="activePointer = $event"
         @select-path="selectPathOnPage"
+        @close="showMapping = false"
       />
       <div class="page-panel" @click="handlePagePanelClick">
         <div class="view-toolbar" role="toolbar" aria-label="表示モード">
           <button class="small-btn tree-toggle-btn" :aria-pressed="showTree" @click="showTree = !showTree">
             {{ showTree ? '▾ ツリー' : '▸ ツリー' }}
+          </button>
+          <button class="small-btn tree-toggle-btn" :aria-pressed="showMapping" @click="showMapping = !showMapping">
+            {{ showMapping ? '▾ ルール' : '▸ ルール' }}
           </button>
           <template v-if="rawInput">
             <div class="view-tabs">
@@ -544,6 +579,12 @@ async function selectPathOnPage(path) {
           </template>
           <span v-if="picking" class="picker-banner">🎯 クリックで要素を選択（Escで解除）</span>
         </div>
+        <SimplifyDebugPanel
+          v-if="rawInput && viewMode === 'simplified' && simplifyOptions"
+          :model-value="simplifyOptions"
+          :grid-size="gridSize ?? 0"
+          @update:model-value="emit('update:simplify-options', $event)"
+        />
         <p v-if="status && !isDataView" class="notice" role="status">{{ status }}</p>
         <section v-if="viewMode === 'json'" class="json-view" aria-label="抽出結果 JSON">
           <div class="json-view-bar">
@@ -632,7 +673,7 @@ async function selectPathOnPage(path) {
       @select-path="selectPathOnPage"
       @update:picking="picking = $event"
       @clear-selection="activePointer = null; picking = false"
-      @add-from-selection="mappingList?.addFromSelection()"
+      @add-from-selection="addSelectionToMapping"
     />
   </div>
   <Teleport v-if="sheet && rawInput && viewMode === 'simplified'" :to="sheet">
@@ -641,6 +682,7 @@ async function selectPathOnPage(path) {
       :grid-size="gridSize"
       :show-guides="showGuides"
       :tofu-text="tofuText"
+      :simplify-options="simplifyOptions"
       @stats="snapStats = $event"
     />
   </Teleport>

@@ -26,7 +26,7 @@ const props = defineProps([
   'pageRoots',
   'evaluatedResult',
 ])
-const emit = defineEmits(['update:rule', 'select-pointer', 'select-path'])
+const emit = defineEmits(['update:rule', 'select-pointer', 'select-path', 'close'])
 
 const listRef = ref(null)
 
@@ -134,7 +134,10 @@ defineExpose({ addFromSelection, focusMatchingProperty })
   <aside class="mapping-panel" aria-label="Stencil ルール" @click="handlePanelClick">
     <div class="mapping-header">
       <h2>Stencil ルール <small>(grid {{ rule.gridSize ?? 0 }}pt)</small></h2>
-      <button class="primary small-primary" @click="addFromSelection">+ 追加</button>
+      <div class="mapping-header-actions">
+        <button class="primary small-primary" @click="addFromSelection">+ 追加</button>
+        <button class="icon-btn" aria-label="Stencil ルールを閉じる" @click="emit('close')">×</button>
+      </div>
     </div>
 
     <div ref="listRef" class="mapping-list">

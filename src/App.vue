@@ -4,7 +4,12 @@ import { getDocument, GlobalWorkerOptions, PasswordResponses } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import PdfPage from './PdfPage.vue'
 import { createEmptyStencil } from './stencil.js'
-import { buildLayout } from './layout/index.js'
+import {
+  buildLayout,
+  createDefaultLayoutPipeline,
+  createDefaultSimplifyOptions,
+  SIMPLIFY_STEPS,
+} from './layout/index.js'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 const assets = new URL(import.meta.env.BASE_URL + 'pdf-assets/', document.baseURI).href
@@ -21,6 +26,9 @@ const password = ref('')
 const prompt = ref('')
 const rule = ref(createEmptyStencil(0))
 const gridSize = ref(0)
+const layoutPipeline = ref(createDefaultLayoutPipeline())
+const simplifyOptions = ref(createDefaultSimplifyOptions())
+const layoutSnapKeys = SIMPLIFY_STEPS.filter(s => s.affectsLayout).map(s => s.key)
 const pageRoots = shallowRef(new Map())
 const pageRawInputs = shallowRef(new Map())
 let generation = 0
@@ -90,17 +98,37 @@ function recordPageRootsBatch(entries) {
   pageRoots.value = next
   if (rawChanged) pageRawInputs.value = nextRaw
 }
-function rebuildCachedPageRoots(nextGrid) {
+function rebuildCachedPageRoots(
+  nextGrid = gridSize.value,
+  nextPipeline = layoutPipeline.value,
+  nextSimplify = simplifyOptions.value,
+) {
   const nextRoots = new Map()
   for (const [p, input] of pageRawInputs.value.entries()) {
-    nextRoots.set(p, buildLayout(input.strings, input.graphics, input.viewport, input.pageNumber, { gridSize: nextGrid }))
+    nextRoots.set(p, buildLayout(input.strings, input.graphics, input.viewport, input.pageNumber, {
+      gridSize: nextGrid,
+      pipeline: nextPipeline,
+      snapOptions: nextSimplify,
+    }))
   }
   pageRoots.value = nextRoots
 }
 function updateGridSize(next) {
   gridSize.value = next
   rule.value = { ...rule.value, gridSize: next }
-  rebuildCachedPageRoots(next)
+  rebuildCachedPageRoots(next, layoutPipeline.value, simplifyOptions.value)
+}
+function updateLayoutPipeline(next) {
+  layoutPipeline.value = next
+  rebuildCachedPageRoots(gridSize.value, next, simplifyOptions.value)
+}
+function updateSimplifyOptions(next) {
+  const prev = simplifyOptions.value
+  simplifyOptions.value = next
+  const snapChanged = layoutSnapKeys.some(key => prev[key] !== next[key])
+  if (snapChanged && gridSize.value > 0 && layoutPipeline.value.quantize) {
+    rebuildCachedPageRoots(gridSize.value, layoutPipeline.value, next)
+  }
 }
 function saveRule() {
   const payload = { ...rule.value, gridSize: gridSize.value }
@@ -168,7 +196,10 @@ onBeforeUnmount(() => { generation++; task?.destroy() })
       <p v-else-if="error" class="notice" role="alert">{{ error }}</p>
       <p v-else-if="loading" class="notice" role="status">PDFを読み込み中…</p>
       <PdfPage v-else-if="pdf" :pdf="pdf" :number="page" :rule="rule" :page-roots="pageRoots" :page-raw-inputs="pageRawInputs" :grid-size="gridSize"
-        @update:rule="rule = $event" @update:grid-size="updateGridSize" @inspected="recordPageRoot" @inspected-batch="recordPageRootsBatch" />
+        :layout-pipeline="layoutPipeline" :simplify-options="simplifyOptions"
+        @update:rule="rule = $event" @update:grid-size="updateGridSize"
+        @update:layout-pipeline="updateLayoutPipeline" @update:simplify-options="updateSimplifyOptions"
+        @inspected="recordPageRoot" @inspected-batch="recordPageRootsBatch" />
     </template>
   </main>
 </template>

@@ -5,9 +5,23 @@ import { compressBoxes } from './compressBoxes.js'
 import { divideNodeVertically } from './verticalBoxes.js'
 
 function hasEntity(box) {
-  if (ENTITY_KINDS.has(box.kind) || box.kind === 'frame') return true
+  if (ENTITY_KINDS.has(box.kind) || box.kind === 'frame' || box.kind === 'table') return true
   if (box.kind === 'rect' && !box.isThickLine) return true
   return box.children?.some(hasEntity) ?? false
+}
+
+function pickHBoxCuts(valid, stagedHBox) {
+  if (!stagedHBox || valid.length < 2) return valid.map(({ end }) => end)
+  let best = valid[0]
+  let bestWidth = best.end - best.start
+  for (let i = 1; i < valid.length; i++) {
+    const w = valid[i].end - valid[i].start
+    if (w > bestWidth) {
+      best = valid[i]
+      bestWidth = w
+    }
+  }
+  return [best.end]
 }
 
 /** セル内の描画要素から横方向の隙間（gap / seam）と実体範囲を抽出する */
@@ -222,7 +236,7 @@ function absorbLineCells(vbox) {
 }
 
 /** VBox 内の連続セル群を検査し、共通列分割があれば Table、単一行なら HBox にまとめる */
-function divideVBoxChildren(vbox) {
+function divideVBoxChildren(vbox, { enableHBox = true, enableTable = true, stagedHBox = true } = {}) {
   const absorbed = absorbLineCells(vbox)
   const rawChildren = (absorbed.children ?? []).map(child => child.kind === 'cell' ? compressBoxes(child) : child)
   const nonCells = rawChildren.filter(node => node.kind !== 'cell')
@@ -240,30 +254,32 @@ function divideVBoxChildren(vbox) {
     let end = i + 1
     const run = [first]
 
-    while (end < cells.length) {
-      const next = analyzeCell(cells[end])
-      const nextMinRight = Math.max(minRight, next.minEntityRight)
-      const nextMaxLeft = Math.min(maxLeft, next.maxEntityLeft)
-      const nextShared = validGaps(intersectGaps(shared, next.gaps), nextMinRight, nextMaxLeft)
-      if (!nextShared.length || (run.length >= 2 && nextShared.length < shared.length)) break
-      shared = nextShared
-      minRight = nextMinRight
-      maxLeft = nextMaxLeft
-      run.push(next)
-      end++
+    if (enableTable) {
+      while (end < cells.length) {
+        const next = analyzeCell(cells[end])
+        const nextMinRight = Math.max(minRight, next.minEntityRight)
+        const nextMaxLeft = Math.min(maxLeft, next.maxEntityLeft)
+        const nextShared = validGaps(intersectGaps(shared, next.gaps), nextMinRight, nextMaxLeft)
+        if (!nextShared.length || (run.length >= 2 && nextShared.length < shared.length)) break
+        shared = nextShared
+        minRight = nextMinRight
+        maxLeft = nextMaxLeft
+        run.push(next)
+        end++
+      }
     }
 
     const number = ++cellNumber
     const cellId = vbox.id + '/cell/' + number
     const label = 'cell#' + number
-    if (run.length >= 2) {
+    if (enableTable && run.length >= 2) {
       const cuts = shared.map(({ start, end }) => (start + end) / 2)
       result.push(buildTableCell(cellId, label, run, cuts))
       i = end
     } else {
-      const valid = validGaps(first.gaps, first.minEntityRight, first.maxEntityLeft)
+      const valid = enableHBox ? validGaps(first.gaps, first.minEntityRight, first.maxEntityLeft) : []
       if (valid.length) {
-        const cuts = valid.map(({ end }) => end)
+        const cuts = pickHBoxCuts(valid, stagedHBox)
         result.push(buildHBoxCell(cellId, label, first, cuts))
       } else {
         result.push(node.with({ id: cellId, label }))
@@ -300,61 +316,79 @@ function flattenHBox(hbox) {
   if (!changed) return hbox
   let number = 0
   const renumbered = expanded.map(child =>
-    child.kind === 'cell' ? child.with({ id: hbox.id + '/cell/' + (++number), label: 'cell#' + number }) : child)
+    child.kind === 'cell'
+      ? child.with({
+        id: hbox.id + '/cell/' + (++number),
+        label: child.isVBox ? child.label : 'cell#' + number,
+      })
+      : child)
   return hbox.with({ children: renumbered })
 }
 
-function divideRecursive(node) {
+function divideRecursive(node, options) {
+  const {
+    enableHBox = true,
+    enableTable = true,
+    enableVBox = true,
+    stagedHBox = true,
+  } = options
   if (!node.children?.length || node.kind === 'text' || node.kind === 'path' || node.kind === 'thick-line') {
     return node
   }
+  if (node._crystallized) return node
 
   if (node.isVBox) {
-    const divided = divideVBoxChildren(node)
-    return divided.with({ children: divided.children.map(divideRecursive) })
+    const divided = divideVBoxChildren(node, options)
+    return divided.with({ children: divided.children.map(child => divideRecursive(child, options)) })
   }
 
   if (node.kind === 'hbox') {
-    return flattenHBox(node.with({ children: node.children.map(divideRecursive) }))
+    return flattenHBox(node.with({ children: node.children.map(child => divideRecursive(child, options)) }))
   }
 
   if (node.kind === 'table' || node.kind === 'tr') {
-    return node.with({ children: node.children.map(divideRecursive) })
+    return node.with({ children: node.children.map(child => divideRecursive(child, options)) })
   }
 
   if (splittableKinds.has(node.kind) && !node.isThickLine) {
     const compressed = compressBoxes(node)
     if (compressed.children?.length >= 2) {
       // まず縦分割（VBox）を試し、できなければ横分割（HBox）を試す
-      const vertical = divideNodeVertically(compressed)
-      if (vertical !== compressed) {
-        const divided = divideVBoxChildren(vertical)
-        return divided.with({ children: divided.children.map(divideRecursive) })
+      if (enableVBox) {
+        const vertical = divideNodeVertically(compressed)
+        if (vertical !== compressed) {
+          const divided = divideVBoxChildren(vertical, options)
+          return divided.with({ children: divided.children.map(child => divideRecursive(child, options)) })
+        }
       }
-      const analysis = analyzeCell(compressed)
-      const valid = validGaps(analysis.gaps, analysis.minEntityRight, analysis.maxEntityLeft)
-      if (valid.length) {
-        const cuts = valid.map(({ end }) => end)
-        const hboxCell = buildHBoxCell(compressed.id, compressed.label, analysis, cuts)
-        const totalOccupied = (compressed.children ?? []).filter(c => !c.isUnpainted).length
-        const hbox = hboxCell.children.find(c => c.kind === 'hbox')
-        const maxCellOccupied = Math.max(
-          0,
-          ...(hbox?.children ?? [])
-            .filter(c => c.kind === 'cell')
-            .map(c => (c.children ?? []).filter(ch => !ch.isUnpainted).length),
-        )
-        if (maxCellOccupied < totalOccupied) {
-          return hboxCell.with({ children: hboxCell.children.map(divideRecursive) })
+      if (enableHBox) {
+        const analysis = analyzeCell(compressed)
+        const valid = validGaps(analysis.gaps, analysis.minEntityRight, analysis.maxEntityLeft)
+        if (valid.length) {
+          const cuts = pickHBoxCuts(valid, stagedHBox)
+          const hboxCell = buildHBoxCell(compressed.id, compressed.label, analysis, cuts)
+          const totalOccupied = (compressed.children ?? []).filter(c => !c.isUnpainted).length
+          const hbox = hboxCell.children.find(c => c.kind === 'hbox')
+          const maxCellOccupied = Math.max(
+            0,
+            ...(hbox?.children ?? [])
+              .filter(c => c.kind === 'cell')
+              .map(c => (c.children ?? []).filter(ch => !ch.isUnpainted).length),
+          )
+          if (maxCellOccupied < totalOccupied) {
+            return hboxCell.with({ children: hboxCell.children.map(child => divideRecursive(child, options)) })
+          }
         }
       }
     }
-    return compressed.with({ children: (compressed.children ?? []).map(divideRecursive) })
+    return compressed.with({ children: (compressed.children ?? []).map(child => divideRecursive(child, options)) })
   }
 
-  return node.with({ children: node.children.map(divideRecursive) })
+  return node.with({ children: node.children.map(child => divideRecursive(child, options)) })
 }
 
-export function divideHorizontalBoxes(page) {
-  return divideRecursive(page)
+export function divideHorizontalBoxes(page, options = {}) {
+  const { enableHBox = true, enableTable = true } = options
+  if (!enableHBox && !enableTable) return page
+  return divideRecursive(page, options)
 }

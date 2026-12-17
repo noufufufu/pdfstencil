@@ -122,16 +122,20 @@ function frameContainsRect(frame, rect) {
 }
 
 /** 矩形・枠線の包含ツリーを構築し、各コンテナを縦方向（VBox）に分割する */
-export function divideVerticalBoxes(page) {
-  const rectangles = page.children
-    .filter(box => (box.kind === 'rect' || box.kind === 'frame') && box.area > 0)
-    .toSorted((a, b) => b.area - a.area || (a.kind === 'frame' ? -1 : 1))
+export function divideVerticalBoxes(page, { enableContainment = true, enableVBox = true } = {}) {
+  const rectangles = enableContainment
+    ? page.children
+      .filter(box => (box.kind === 'rect' || box.kind === 'frame') && box.area > 0)
+      .toSorted((a, b) => b.area - a.area || (a.kind === 'frame' ? -1 : 1))
+    : []
   const contents = new Map([page, ...rectangles].map(box => [box, []]))
   for (const node of page.children) {
-    const parent = rectangles.findLast(rect =>
-      rect !== node &&
-      ((rect.contains(node) && (!node.contains(rect) || (rect.kind === 'frame' && node.kind !== 'frame'))) ||
-        frameContainsRect(rect, node))) ?? page
+    const parent = enableContainment
+      ? (rectangles.findLast(rect =>
+        rect !== node &&
+        ((rect.contains(node) && (!node.contains(rect) || (rect.kind === 'frame' && node.kind !== 'frame'))) ||
+          frameContainsRect(rect, node))) ?? page)
+      : page
     contents.get(parent).push(node)
   }
 
@@ -141,8 +145,9 @@ export function divideVerticalBoxes(page) {
 
     members.sort(Box.readingOrder)
     const occupied = members.filter(node => !node.isUnpainted)
-    const partition = occupied.length ? findHorizontalBands(occupied) : null
     const children = members.map(divide)
+    if (!enableVBox) return box.with({ children })
+    const partition = occupied.length ? findHorizontalBands(occupied) : null
     if (!partition) return box.with({ children })
     const { innerBB, bands } = partition
     if (bands.length < 2) return box.with({ innerBB, children })
