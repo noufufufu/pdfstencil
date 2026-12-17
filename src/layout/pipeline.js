@@ -137,8 +137,16 @@ export const LAYOUT_STEPS = [
     defaultEnabled: true,
   },
   {
-    key: 'centeredRows',
+    key: 'mergeParagraphs',
     step: '4a',
+    group: 'finalize',
+    label: '空白込み段落統合',
+    description: '確定 VBox 内で空白行（gap）のリズムと貫通余白から連続テキスト行を段落（text）へ統合',
+    defaultEnabled: true,
+  },
+  {
+    key: 'centeredRows',
+    step: '4b',
     group: 'finalize',
     label: '中央揃え行',
     description: '左右に均等な余白を持つ単独文字列を「行（中央ぞろえ）」化',
@@ -146,7 +154,7 @@ export const LAYOUT_STEPS = [
   },
   {
     key: 'whitespace',
-    step: '4b',
+    step: '4c',
     group: 'finalize',
     label: '余白ボックス追加',
     description: 'コンテナ内の余白領域を計測して whitespace ノードを追加（実験用）',
@@ -154,7 +162,7 @@ export const LAYOUT_STEPS = [
   },
   {
     key: 'compress',
-    step: '4c',
+    step: '4d',
     group: 'finalize',
     label: '冗長ラッパー圧縮',
     description: '同領域の frame/rect 重複や単一子 cell を属性継承しつつ畳み込み',
@@ -162,7 +170,7 @@ export const LAYOUT_STEPS = [
   },
   {
     key: 'valueTypes',
-    step: '4d',
+    step: '4e',
     group: 'finalize',
     label: '値型付与',
     description: '文字列ノードに date / number / string の型ヒントを付与',

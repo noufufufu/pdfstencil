@@ -2,7 +2,7 @@ import { Box } from './Box.js'
 import { joinAdjacent, joinSinglesAcrossWhitespace } from './joinAdjacent.js'
 import { measureTargetLimits, measureWhitespace, whitespaceByContainer } from './whitespace.js'
 import { addCenteredRows } from './rows.js'
-import { groupTextBlocks } from './textBlocks.js'
+import { groupTextBlocks, mergeTextParagraphs } from './textBlocks.js'
 import { divideVerticalBoxes } from './verticalBoxes.js'
 import { divideHorizontalBoxes } from './horizontalBoxes.js'
 import { expandTablesByGeometry } from './tableExpand.js'
@@ -165,20 +165,23 @@ export function buildLayout(
     }
   }
 
-  // 4a-4b. 中央ぞろえ行の検出・余白ボックス追加
-  let postDivided = divided
+  // 4a. 空白行 BB（gap）と確定コンテナ内壁を使った後段の段落（text）統合
+  const withParagraphs = steps.mergeParagraphs ? mergeTextParagraphs(divided) : divided
+
+  // 4b-4c. 中央ぞろえ行の検出・余白ボックス追加
+  let postDivided = withParagraphs
   if (steps.whitespace || steps.centeredRows) {
     let limits
     let byContainer
     if (steps.whitespace) {
-      const whitespace = measureWhitespace(divided)
+      const whitespace = measureWhitespace(withParagraphs)
       limits = whitespace.limits
       byContainer = whitespaceByContainer(whitespace)
     } else {
-      limits = measureTargetLimits(divided, box => box.kind === 'string' && box.left < box.right && box.top < box.bottom)
+      limits = measureTargetLimits(withParagraphs, box => box.kind === 'string' && box.left < box.right && box.top < box.bottom)
       byContainer = new Map()
     }
-    postDivided = addWhitespace(divided, limits, byContainer, {
+    postDivided = addWhitespace(withParagraphs, limits, byContainer, {
       enableCenteredRows: steps.centeredRows,
     })
   }

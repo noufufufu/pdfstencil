@@ -131,3 +131,174 @@ export function groupTextBlocks(strings, separators = [], containers = []) {
   }
   return blocks.length ? [...strings.filter(box => !grouped.has(box)), ...blocks] : strings
 }
+
+/** セルが単一テキスト行または既存 text ブロックのみで構成されている場合、その行情報を抽出する */
+function extractCellTextInfo(cell) {
+  if (cell.kind !== 'cell' || cell.border || cell.hasStyleAttributes) return null
+  const children = (cell.children ?? []).filter(c => !c.isUnpainted)
+  if (children.length !== 1) return null
+  const only = children[0]
+
+  if (only.kind === 'string' && only.left < only.right && only.top < only.bottom) {
+    return {
+      cell,
+      lines: [only],
+      em: only.em || only.height,
+      inkLeft: only.left,
+      inkRight: only.right,
+      top: only.top,
+      bottom: only.bottom,
+    }
+  }
+
+  if (only.kind === 'text') {
+    const rawLines = (only.children ?? []).flatMap(line =>
+      line.kind === 'line' ? (line.children ?? []) : [line],
+    ).filter(c => c.kind === 'string')
+    if (!rawLines.length) return null
+    return {
+      cell,
+      lines: rawLines,
+      em: only.emHeight || rawLines[0].em || rawLines[0].height,
+      inkLeft: only.left,
+      inkRight: only.right,
+      top: only.top,
+      bottom: only.bottom,
+    }
+  }
+
+  return null
+}
+
+function buildMergedParagraphCell(parentId, runIndex, runInfos) {
+  const allStrings = runInfos.flatMap(info => info.lines)
+  const first = allStrings[0]
+  const last = allStrings.at(-1)
+  const { left, right } = Box.unionBounds(allStrings)
+  const minEm = Math.min(...runInfos.map(info => info.em))
+  const textId = `${parentId}/ptext/${runIndex}`
+  const lines = allStrings.map((box, idx) => new Box({
+    id: `${textId}/line/${idx + 1}`,
+    kind: 'line',
+    label: `line#${idx + 1}`,
+    left: box.left,
+    top: box.top,
+    right: box.right,
+    bottom: box.bottom,
+    children: [box],
+  }))
+  const textBox = new Box({
+    id: textId,
+    kind: 'text',
+    label: 'Text（段落）',
+    children: lines,
+    emHeight: minEm,
+    left,
+    top: first.top,
+    right,
+    bottom: last.bottom,
+  })
+  const firstCell = runInfos[0].cell
+  const lastCell = runInfos.at(-1).cell
+  return new Box({
+    id: firstCell.id,
+    kind: 'cell',
+    label: firstCell.label,
+    left: Math.min(firstCell.left, lastCell.left),
+    top: Math.min(firstCell.top, first.top),
+    right: Math.max(firstCell.right, lastCell.right),
+    bottom: Math.max(lastCell.bottom, last.bottom),
+    children: [textBox],
+  })
+}
+
+/**
+ * 分割・Table 結晶化後の確定コンテナ（VBox）内で、
+ * 空白行 BB（gap）の高さリズムとセル内壁（貫通余白）を手がかりに
+ * ぶったぎられた連続テキスト行を 1 つの段落（text）へ統合する。
+ */
+export function mergeTextParagraphs(node) {
+  if (!node?.children?.length) return node
+  if (node.kind === 'text' || node.kind === 'path' || node.kind === 'thick-line') return node
+
+  const recurred = node.children.map(mergeTextParagraphs)
+  if (!node.isVBox) return node.with({ children: recurred })
+
+  const ordered = recurred.toSorted(Box.readingOrder)
+  const output = []
+  let run = []
+  let runGaps = []
+  let pendingGap = null
+  let mergedCount = 0
+  let anyChanged = false
+
+  function flushRun() {
+    if (!run.length) return
+    if (run.length === 1) {
+      output.push(run[0].cell)
+    } else {
+      mergedCount++
+      output.push(buildMergedParagraphCell(node.id, mergedCount, run))
+      anyChanged = true
+    }
+    run = []
+    runGaps = []
+    if (pendingGap) {
+      output.push(pendingGap)
+      pendingGap = null
+    }
+  }
+
+  for (const child of ordered) {
+    if (child.kind === 'gap' && child.orientation === 'horizontal') {
+      if (run.length > 0 && !pendingGap) {
+        pendingGap = child
+      } else {
+        flushRun()
+        output.push(child)
+      }
+      continue
+    }
+
+    const info = extractCellTextInfo(child)
+    if (!info) {
+      flushRun()
+      output.push(child)
+      continue
+    }
+
+    if (!run.length) {
+      run.push(info)
+      continue
+    }
+
+    const prev = run.at(-1)
+    const vGap = pendingGap ? pendingGap.height : Math.max(0, info.top - prev.bottom)
+    const minEm = Math.min(prev.em, info.em)
+    const maxEm = Math.max(...run.map(r => r.em), info.em)
+    const minRunEm = Math.min(...run.map(r => r.em), info.em)
+
+    const gapWithinLimit = vGap <= minEm * 1.5
+    const heightSimilar = maxEm - minRunEm <= maxEm * 0.3
+    const horizontallyOverlaps = Math.min(prev.inkRight, info.inkRight) > Math.max(prev.inkLeft, info.inkLeft)
+    // すでに 2 行以上ある場合、急に大きな空白行（空行・セクション区切り）が来たら段落を切る
+    const prevGap = runGaps.length ? runGaps.at(-1) : null
+    const rhythmConsistent = prevGap === null || vGap <= Math.max(prevGap * 1.8, minEm * 0.8)
+
+    if (gapWithinLimit && heightSimilar && horizontallyOverlaps && rhythmConsistent) {
+      run.push(info)
+      runGaps.push(vGap)
+      pendingGap = null
+    } else {
+      flushRun()
+      run.push(info)
+    }
+  }
+  flushRun()
+
+  if (!anyChanged) return node.with({ children: recurred })
+  let cellNum = 0
+  const renumbered = output.map(child =>
+    child.kind === 'cell' ? child.with({ id: node.id + '/cell/' + (++cellNum), label: 'cell#' + cellNum }) : child)
+  return node.with({ children: renumbered.sort(Box.readingOrder) })
+}
