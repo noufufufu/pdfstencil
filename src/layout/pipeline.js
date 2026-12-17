@@ -129,6 +129,14 @@ export const LAYOUT_STEPS = [
     dependsOn: 'expandTables',
   },
   {
+    key: 'gapBoxes',
+    step: '3h',
+    group: 'divide',
+    label: '空白 BB 生成 (gap)',
+    description: 'VBox の帯間（空白行）と HBox の列間（空白列）を貫通空白 BB として保持する',
+    defaultEnabled: true,
+  },
+  {
     key: 'centeredRows',
     step: '4a',
     group: 'finalize',
@@ -265,6 +273,13 @@ export const SIMPLIFY_STEPS = [
     label: '画像・その他',
     description: '概略Viewに画像やその他のパスを表示',
     defaultEnabled: true,
+  },
+  {
+    key: 'showGaps',
+    group: 'display',
+    label: '空白 BB (gap)',
+    description: 'ツリーおよび概略Viewに貫通空白（空白行・空白列）を表示',
+    defaultEnabled: false,
   },
 ]
 

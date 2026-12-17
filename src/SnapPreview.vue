@@ -9,6 +9,7 @@ const props = defineProps({
   showGuides: { type: Boolean, default: true },
   tofuText: { type: Boolean, default: true },
   simplifyOptions: { type: Object, default: () => createDefaultSimplifyOptions() },
+  layoutRoot: { type: Object, default: null },
 })
 
 const emit = defineEmits(['stats'])
@@ -29,6 +30,21 @@ const visibleBoxes = computed(() => {
     if (box.kind === 'frame' || box.kind === 'rect') return opts.showFrames !== false
     return opts.showOthers !== false
   })
+})
+
+const visibleGaps = computed(() => {
+  if (!props.simplifyOptions?.showGaps || !props.layoutRoot) return []
+  const out = []
+  function walk(node) {
+    if (!node) return
+    if (node.kind === 'gap') {
+      out.push(node)
+      return
+    }
+    for (const child of node.children ?? []) walk(child)
+  }
+  walk(props.layoutRoot)
+  return out
 })
 
 watch(snapped, (value) => {
@@ -71,6 +87,20 @@ function boxStyleClass(box) {
         :y2="g.value"
         :class="{ anchored: g.anchored }"
       />
+    </g>
+
+    <g v-if="visibleGaps.length" class="snap-gaps">
+      <rect
+        v-for="gap in visibleGaps"
+        :key="gap.id"
+        :x="gap.left"
+        :y="gap.top"
+        :width="Math.max(0.5, gap.right - gap.left)"
+        :height="Math.max(0.5, gap.bottom - gap.top)"
+        :class="gap.orientation === 'vertical' ? 'snap-gap-v' : 'snap-gap-h'"
+      >
+        <title>{{ gap.label }} ({{ gap.left.toFixed(1) }}, {{ gap.top.toFixed(1) }} {{ (gap.right - gap.left).toFixed(1) }}×{{ (gap.bottom - gap.top).toFixed(1) }}pt)</title>
+      </rect>
     </g>
 
     <g class="snap-boxes">

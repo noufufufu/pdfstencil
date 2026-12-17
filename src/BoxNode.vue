@@ -1,14 +1,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 
-const props = defineProps(['node', 'selected', 'ancestorIds'])
+const props = defineProps(['node', 'selected', 'ancestorIds', 'showGaps'])
 defineEmits(['select'])
 const hiddenKinds = new Set(['clip', 'text-clip'])
 const leafKinds = new Set(['path'])
 const visibleChildren = computed(() =>
   leafKinds.has(props.node.kind)
     ? []
-    : (props.node.children ?? []).filter(c => !hiddenKinds.has(c.kind))
+    : (props.node.children ?? []).filter(c => !hiddenKinds.has(c.kind) && (props.showGaps || c.kind !== 'gap'))
 )
 const isAncestor = () => Boolean(props.ancestorIds?.has(props.node.id))
 const open = ref(true)
@@ -66,7 +66,7 @@ const tooltip = computed(() => {
         :aria-label="node.label + (open ? 'を閉じる' : 'を展開')" @click="open = !open">{{ open ? '▾' : '▸' }}</button>
       <span v-else class="toggle box-leaf" aria-hidden="true"></span>
       <button class="box-name" :aria-pressed="selected === node.id" :title="tooltip"
-        :data-kind="node.kind" @click="$emit('select', node)">
+        :data-kind="node.kind" :data-orientation="node.orientation ?? null" @click="$emit('select', node)">
         <span class="box-label">{{ node.label }}</span>
         <small v-if="node.kind === 'string'" :data-value-type="node.valueType ?? 'string'">{{ valueTypeLabels[node.valueType] ?? '文字列' }}</small>
         <span v-if="paints.length" class="box-paints">
@@ -80,7 +80,7 @@ const tooltip = computed(() => {
     </div>
     <ul v-if="open && visibleChildren.length" class="box-branch">
       <BoxNode v-for="child in visibleChildren.slice(0,limit)" :key="child.id"
-        :node="child" :selected="selected" :ancestor-ids="ancestorIds" @select="$emit('select',$event)" />
+        :node="child" :selected="selected" :ancestor-ids="ancestorIds" :show-gaps="showGaps" @select="$emit('select',$event)" />
       <li v-if="visibleChildren.length > limit" class="box-entry"><button class="box-name" @click="limit += 100">続きを表示</button></li>
     </ul>
   </li>

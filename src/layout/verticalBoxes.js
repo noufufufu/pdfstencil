@@ -60,8 +60,12 @@ function bandCellRanges(bands) {
   return ranges
 }
 
-function divideIntoCells(parent, innerBB, bands, children) {
-  const cells = bandCellRanges(bands).map(({ top, bottom }, index) => {
+function divideIntoCells(parent, innerBB, bands, children, { emitGaps = false } = {}) {
+  const ranges = emitGaps
+    ? bands.map(({ top, bottom }) => ({ top, bottom }))
+    : bandCellRanges(bands)
+
+  const cells = ranges.map(({ top, bottom }, index) => {
     const number = index + 1
     return new Box({
       id: parent.id + '/cell/' + number,
@@ -75,6 +79,27 @@ function divideIntoCells(parent, innerBB, bands, children) {
     })
   })
 
+  const gaps = []
+  if (emitGaps) {
+    for (let i = 1; i < bands.length; i++) {
+      const prev = bands[i - 1]
+      const next = bands[i]
+      const height = next.top - prev.bottom
+      if (height > PT.CONTACT) {
+        gaps.push(new Box({
+          id: parent.id + '/gap/' + i,
+          kind: 'gap',
+          orientation: 'horizontal',
+          label: `空白行 (${Math.round(height * 10) / 10}pt)`,
+          left: innerBB.left,
+          top: prev.bottom,
+          right: innerBB.right,
+          bottom: next.top,
+        }))
+      }
+    }
+  }
+
   const outsideCells = []
   let index = 0
   for (const child of children) {
@@ -87,11 +112,11 @@ function divideIntoCells(parent, innerBB, bands, children) {
     if (cell.contains(child)) cell.children.push(child)
     else outsideCells.push(child)
   }
-  return [...cells, ...outsideCells].sort(Box.readingOrder)
+  return [...cells, ...gaps, ...outsideCells].sort(Box.readingOrder)
 }
 
 /** 単一コンテナの子要素を縦方向（VBox）に分割する */
-export function divideNodeVertically(box) {
+export function divideNodeVertically(box, { emitGaps = false } = {}) {
   const members = box.children ?? []
   if (members.length < 2) return box
   const ordered = members.toSorted(Box.readingOrder)
@@ -99,7 +124,7 @@ export function divideNodeVertically(box) {
   if (!occupied.length) return box
   const { innerBB, bands } = findHorizontalBands(occupied)
   if (bands.length < 2) return box
-  const divided = divideIntoCells(box, innerBB, bands, ordered)
+  const divided = divideIntoCells(box, innerBB, bands, ordered, { emitGaps })
   // 単一セルに元の全描画要素がそのまま残る場合は実質分割できていないため打ち切る（無限再帰防止）
   const maxCellOccupied = Math.max(
     0,
@@ -122,7 +147,7 @@ function frameContainsRect(frame, rect) {
 }
 
 /** 矩形・枠線の包含ツリーを構築し、各コンテナを縦方向（VBox）に分割する */
-export function divideVerticalBoxes(page, { enableContainment = true, enableVBox = true } = {}) {
+export function divideVerticalBoxes(page, { enableContainment = true, enableVBox = true, emitGaps = false } = {}) {
   const rectangles = enableContainment
     ? page.children
       .filter(box => (box.kind === 'rect' || box.kind === 'frame') && box.area > 0)
@@ -155,7 +180,7 @@ export function divideVerticalBoxes(page, { enableContainment = true, enableVBox
       label: 'VBox',
       layout: 'VBox',
       innerBB,
-      children: divideIntoCells(box, innerBB, bands, children),
+      children: divideIntoCells(box, innerBB, bands, children, { emitGaps }),
     })
   }
 

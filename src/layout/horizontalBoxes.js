@@ -10,8 +10,8 @@ function hasEntity(box) {
   return box.children?.some(hasEntity) ?? false
 }
 
-function pickHBoxCuts(valid, stagedHBox) {
-  if (!stagedHBox || valid.length < 2) return valid.map(({ end }) => end)
+function pickHBoxGaps(valid, stagedHBox) {
+  if (!stagedHBox || valid.length < 2) return valid
   let best = valid[0]
   let bestWidth = best.end - best.start
   for (let i = 1; i < valid.length; i++) {
@@ -21,7 +21,7 @@ function pickHBoxCuts(valid, stagedHBox) {
       bestWidth = w
     }
   }
-  return [best.end]
+  return [best]
 }
 
 /** セル内の描画要素から横方向の隙間（gap / seam）と実体範囲を抽出する */
@@ -116,8 +116,9 @@ function divideHorizontally(children, bounds, cuts, makeCell) {
   return { cells, outsideCells }
 }
 
-function buildHBoxCell(cellId, label, { cell, innerBB }, cuts) {
+function buildHBoxCell(cellId, label, { cell, innerBB }, chosenGaps, { emitGaps = false } = {}) {
   const hboxId = cellId + '/hbox'
+  const cuts = chosenGaps.map(({ end }) => end)
   const { cells, outsideCells } = divideHorizontally(cell.children ?? [], innerBB, cuts, (number, left, top, right, bottom) => new Box({
     id: hboxId + '/cell/' + number,
     kind: 'cell',
@@ -125,7 +126,32 @@ function buildHBoxCell(cellId, label, { cell, innerBB }, cuts) {
     left, top, right, bottom,
     children: [],
   }))
-  const hbox = new Box({ id: hboxId, kind: 'hbox', label: 'HBox', ...innerBB, children: cells })
+
+  let hboxChildren = cells
+  if (emitGaps) {
+    const gapNodes = []
+    const tightened = cells.map((c, idx) => {
+      const gap = chosenGaps[idx]
+      if (gap && gap.end - gap.start > PT.CONTACT) {
+        const w = gap.end - gap.start
+        gapNodes.push(new Box({
+          id: hboxId + '/gap/' + (idx + 1),
+          kind: 'gap',
+          orientation: 'vertical',
+          label: `空白列 (${Math.round(w * 10) / 10}pt)`,
+          left: gap.start,
+          top: innerBB.top,
+          right: gap.end,
+          bottom: innerBB.bottom,
+        }))
+        return c.with({ right: gap.start })
+      }
+      return c
+    })
+    hboxChildren = [...tightened, ...gapNodes].sort(Box.byLeft)
+  }
+
+  const hbox = new Box({ id: hboxId, kind: 'hbox', label: 'HBox', ...innerBB, children: hboxChildren })
   return cell.with({ id: cellId, label, children: [hbox, ...outsideCells].sort(Box.readingOrder) })
 }
 
@@ -236,13 +262,14 @@ function absorbLineCells(vbox) {
 }
 
 /** VBox 内の連続セル群を検査し、共通列分割があれば Table、単一行なら HBox にまとめる */
-function divideVBoxChildren(vbox, { enableHBox = true, enableTable = true, stagedHBox = true } = {}) {
+function divideVBoxChildren(vbox, { enableHBox = true, enableTable = true, stagedHBox = true, emitGaps = false } = {}) {
   const absorbed = absorbLineCells(vbox)
   const rawChildren = (absorbed.children ?? []).map(child => child.kind === 'cell' ? compressBoxes(child) : child)
   const nonCells = rawChildren.filter(node => node.kind !== 'cell')
   const cells = rawChildren.filter(node => node.kind === 'cell')
 
-  const result = [...nonCells]
+  const tableRanges = []
+  const resultCells = []
   let cellNumber = 0
   let i = 0
   while (i < cells.length) {
@@ -274,21 +301,30 @@ function divideVBoxChildren(vbox, { enableHBox = true, enableTable = true, stage
     const label = 'cell#' + number
     if (enableTable && run.length >= 2) {
       const cuts = shared.map(({ start, end }) => (start + end) / 2)
-      result.push(buildTableCell(cellId, label, run, cuts))
+      const tableCell = buildTableCell(cellId, label, run, cuts)
+      tableRanges.push({ top: tableCell.top, bottom: tableCell.bottom })
+      resultCells.push(tableCell)
       i = end
     } else {
       const valid = enableHBox ? validGaps(first.gaps, first.minEntityRight, first.maxEntityLeft) : []
       if (valid.length) {
-        const cuts = pickHBoxCuts(valid, stagedHBox)
-        result.push(buildHBoxCell(cellId, label, first, cuts))
+        const chosen = pickHBoxGaps(valid, stagedHBox)
+        resultCells.push(buildHBoxCell(cellId, label, first, chosen, { emitGaps }))
       } else {
-        result.push(node.with({ id: cellId, label }))
+        resultCells.push(node.with({ id: cellId, label }))
       }
       i++
     }
   }
 
-  return absorbed.with({ children: result.sort(Box.readingOrder) })
+  // Table に束ねられた行範囲の内部にある空白行 gap は重複するため除外する
+  const keptNonCells = tableRanges.length
+    ? nonCells.filter(node =>
+      node.kind !== 'gap' ||
+      !tableRanges.some(r => node.top >= r.top - PT.CONTACT && node.bottom <= r.bottom + PT.CONTACT))
+    : nonCells
+
+  return absorbed.with({ children: [...keptNonCells, ...resultCells].sort(Box.readingOrder) })
 }
 
 const splittableKinds = new Set(['page', 'cell', 'td', 'frame', 'rect'])
@@ -331,6 +367,7 @@ function divideRecursive(node, options) {
     enableTable = true,
     enableVBox = true,
     stagedHBox = true,
+    emitGaps = false,
   } = options
   if (!node.children?.length || node.kind === 'text' || node.kind === 'path' || node.kind === 'thick-line') {
     return node
@@ -355,7 +392,7 @@ function divideRecursive(node, options) {
     if (compressed.children?.length >= 2) {
       // まず縦分割（VBox）を試し、できなければ横分割（HBox）を試す
       if (enableVBox) {
-        const vertical = divideNodeVertically(compressed)
+        const vertical = divideNodeVertically(compressed, { emitGaps })
         if (vertical !== compressed) {
           const divided = divideVBoxChildren(vertical, options)
           return divided.with({ children: divided.children.map(child => divideRecursive(child, options)) })
@@ -365,8 +402,8 @@ function divideRecursive(node, options) {
         const analysis = analyzeCell(compressed)
         const valid = validGaps(analysis.gaps, analysis.minEntityRight, analysis.maxEntityLeft)
         if (valid.length) {
-          const cuts = pickHBoxCuts(valid, stagedHBox)
-          const hboxCell = buildHBoxCell(compressed.id, compressed.label, analysis, cuts)
+          const chosen = pickHBoxGaps(valid, stagedHBox)
+          const hboxCell = buildHBoxCell(compressed.id, compressed.label, analysis, chosen, { emitGaps })
           const totalOccupied = (compressed.children ?? []).filter(c => !c.isUnpainted).length
           const hbox = hboxCell.children.find(c => c.kind === 'hbox')
           const maxCellOccupied = Math.max(

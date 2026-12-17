@@ -136,16 +136,18 @@ export function buildLayout(
       : [...labeled, ...frames]
   }
 
-  // 3a-3g. 包含ツリー構築 → 縦分割（VBox）→ 横分割（HBox / Table）→ Table 幾何拡張 & 結晶化 2 パス
+  // 3a-3h. 包含ツリー構築 → 縦分割（VBox）→ 横分割（HBox / Table）→ Table 幾何拡張 & 結晶化 2 パス
   const divideOptions = {
     enableHBox: steps.horizontalBoxes,
     enableTable: steps.tables,
     enableVBox: steps.verticalBoxes,
     stagedHBox: steps.stagedHBox,
+    emitGaps: steps.gapBoxes,
   }
   const vertical = divideVerticalBoxes(page.with({ children: resolved }), {
     enableContainment: steps.containment,
     enableVBox: steps.verticalBoxes,
+    emitGaps: steps.gapBoxes,
   })
   let divided = divideHorizontalBoxes(vertical, divideOptions)
 
@@ -157,6 +159,7 @@ export function buildLayout(
       const pass2Vertical = divideVerticalBoxes(page.with({ children: [...remaining, ...crystallizedTables] }), {
         enableContainment: steps.containment,
         enableVBox: steps.verticalBoxes,
+        emitGaps: steps.gapBoxes,
       })
       divided = divideHorizontalBoxes(pass2Vertical, divideOptions)
     }

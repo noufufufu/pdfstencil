@@ -513,10 +513,18 @@ async function selectPathOnPage(path) {
         <div class="box-panel-tree">
           <div class="box-panel-header">
             <h2>BB構造</h2>
+            <label v-if="simplifyOptions" class="tree-gap-toggle" title="貫通空白 BB（空白行・空白列）を表示">
+              <input
+                type="checkbox"
+                :checked="Boolean(simplifyOptions.showGaps)"
+                @change="emit('update:simplify-options', { ...simplifyOptions, showGaps: $event.target.checked })"
+              > 空白BB
+            </label>
             <button class="icon-btn" aria-label="ツリーを閉じる" @click="showTree = false">×</button>
           </div>
           <ul v-if="root" class="box-tree">
-            <BoxNode :key="number" :node="root" :selected="selected?.id" :ancestor-ids="selectedAncestors" @select="handleTreeSelect" />
+            <BoxNode :key="number" :node="root" :selected="selected?.id" :ancestor-ids="selectedAncestors"
+              :show-gaps="Boolean(simplifyOptions?.showGaps)" @select="handleTreeSelect" />
           </ul>
           <p v-if="root && !root.children.length">ページの要素は見つかりませんでした。</p>
         </div>
@@ -683,6 +691,7 @@ async function selectPathOnPage(path) {
       :show-guides="showGuides"
       :tofu-text="tofuText"
       :simplify-options="simplifyOptions"
+      :layout-root="root"
       @stats="snapStats = $event"
     />
   </Teleport>
