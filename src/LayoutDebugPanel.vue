@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import {
   LAYOUT_STEPS,
   LAYOUT_STEP_GROUPS,
@@ -13,6 +13,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['update:modelValue'])
+const isOpen = ref(true)
 
 const enabledCount = computed(() =>
   LAYOUT_STEPS.filter(step => Boolean(props.modelValue?.[step.key])).length
@@ -64,13 +65,18 @@ function runUpTo(targetKey) {
 </script>
 
 <template>
-  <details class="debug-panel layout-debug-panel" open>
-    <summary class="debug-panel-summary">
+  <section class="debug-panel layout-debug-panel" :class="{ 'is-open': isOpen }" aria-label="レイアウト切分け">
+    <button
+      type="button"
+      class="debug-panel-summary debug-panel-toggle"
+      :aria-expanded="isOpen"
+      @click="isOpen = !isOpen"
+    >
       <span class="debug-panel-title">レイアウト切分け</span>
       <span class="debug-badge">{{ enabledCount }}/{{ LAYOUT_STEPS.length }}</span>
       <span v-if="nodeCount" class="debug-meta" title="現在のツリーの総ノード数">{{ nodeCount }} nodes</span>
-    </summary>
-    <div class="debug-panel-body">
+    </button>
+    <div v-if="isOpen" class="debug-panel-body">
       <div class="debug-quick-actions">
         <button type="button" class="small-btn" @click="setAll(true)">全ON</button>
         <button type="button" class="small-btn" @click="setAll(false)">全OFF</button>
@@ -104,5 +110,5 @@ function runUpTo(targetKey) {
         </div>
       </div>
     </div>
-  </details>
+  </section>
 </template>

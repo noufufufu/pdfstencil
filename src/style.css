@@ -370,7 +370,16 @@ nav strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; fon
   width: 10px;
   display: inline-block;
 }
-.debug-panel[open] > .debug-panel-summary::before { content: '▾'; }
+.debug-panel[open] > .debug-panel-summary::before,
+.debug-panel.is-open > .debug-panel-summary::before { content: '▾'; }
+.debug-panel-toggle {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid #d5dee8;
+  text-align: left;
+  flex: none;
+}
 .debug-panel-title { color: #1c2b41; }
 .debug-badge {
   padding: 0 5px;
@@ -412,17 +421,21 @@ nav strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; fon
 }
 
 .layout-debug-panel {
-  flex: 0 1 52%;
+  flex: 0 0 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   border-top: 2px solid #bfcee1;
 }
-.layout-debug-panel:not([open]) { flex: 0 0 auto; }
+.layout-debug-panel.is-open {
+  flex: 0 1 50%;
+  max-height: 55%;
+}
 .layout-debug-panel .debug-panel-body {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 6px 8px 10px;
 }
 .debug-step-row {
