@@ -3,6 +3,7 @@ import { near } from './axis.js'
 import { PT } from './tolerances.js'
 import { compressBoxes } from './compressBoxes.js'
 import { divideNodeVertically } from './verticalBoxes.js'
+import { median } from './rhythm.js'
 
 function hasEntity(box) {
   if (ENTITY_KINDS.has(box.kind) || box.kind === 'frame' || box.kind === 'table') return true
@@ -261,103 +262,14 @@ function absorbLineCells(vbox) {
   return vbox.with({ children: updated.sort(Box.readingOrder) })
 }
 
-function medianValue(values) {
-  if (!values.length) return 0
-  const sorted = [...values].sort((a, b) => a - b)
-  const mid = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
-}
-
-/** フラットに横裁断された HBox 行セルから、空白列（gap / seam）と実体範囲を抽出する */
-function extractRowSpec(flatHBoxCell, rawAnalysis) {
-  const occupied = flatHBoxCell.occupiedChildren()
-  const hbox = occupied.find(child => child.kind === 'hbox') ?? null
-  if (!hbox) {
-    return {
-      rawAnalysis,
-      innerBB: rawAnalysis.innerBB,
-      gaps: rawAnalysis.gaps,
-      minEntityRight: rawAnalysis.minEntityRight,
-      maxEntityLeft: rawAnalysis.maxEntityLeft,
-    }
-  }
-
-  const slots = (hbox.children ?? [])
-    .filter(child => !child.isUnpainted)
-    .map(child => {
-      const bounds = child.kind === 'cell' ? child.occupiedBounds() : null
-      const box = bounds ?? child
-      const members = bounds ? bounds.occupied : [child]
-      const leftExplicit = members.some(m => m.hasExplicitBoundary && near(m.left, box.left, PT.CONTACT))
-      const rightExplicit = members.some(m => m.hasExplicitBoundary && near(m.right, box.right, PT.CONTACT))
-      return {
-        left: box.left,
-        top: box.top,
-        right: box.right,
-        bottom: box.bottom,
-        leftExplicit,
-        rightExplicit,
-        entity: hasEntity(child),
-      }
-    })
-    .filter(slot => slot.left < slot.right && slot.top < slot.bottom)
-    .sort((a, b) => a.left - b.left || a.top - b.top)
-
-  if (slots.length < 2) {
-    return {
-      rawAnalysis,
-      innerBB: rawAnalysis.innerBB,
-      gaps: rawAnalysis.gaps,
-      minEntityRight: rawAnalysis.minEntityRight,
-      maxEntityLeft: rawAnalysis.maxEntityLeft,
-    }
-  }
-
-  let { left, top, right, bottom } = slots[0]
-  let rightExplicit = slots[0].rightExplicit
-  const gaps = []
-  for (const slot of slots.slice(1)) {
-    top = Math.min(top, slot.top)
-    bottom = Math.max(bottom, slot.bottom)
-    if (slot.left > right) {
-      gaps.push({ start: right, end: slot.left, seam: false })
-    } else if (rightExplicit && slot.leftExplicit && near(slot.left, right, PT.CONTACT)) {
-      const cut = (right + slot.left) / 2
-      gaps.push({ start: cut, end: cut, seam: true })
-    }
-    if (slot.right > right) {
-      right = slot.right
-      rightExplicit = slot.rightExplicit
-    } else if (slot.right === right) {
-      rightExplicit ||= slot.rightExplicit
-    }
-  }
-
-  let minEntityRight = Infinity
-  let maxEntityLeft = -Infinity
-  for (const slot of slots) {
-    if (!slot.entity) continue
-    minEntityRight = Math.min(minEntityRight, slot.right)
-    maxEntityLeft = Math.max(maxEntityLeft, slot.left)
-  }
-
-  return {
-    rawAnalysis,
-    innerBB: { left, top, right, bottom },
-    gaps,
-    minEntityRight,
-    maxEntityLeft,
-  }
-}
-
-/** 裁断済み行群の空白列（gap）の共通集合から、非重複の最適 Table 区間を選ぶ */
-function selectTableRuns(rowSpecs) {
-  const n = rowSpecs.length
+/** 全行の横裁断候補（analyzeCell 結果）から、共通空白列数 × 行数の大きい最適 Table 区間を非重複で選ぶ */
+function selectTableRuns(analyses) {
+  const n = analyses.length
   if (n < 2) return []
 
   const candidates = []
   for (let start = 0; start < n - 1; start++) {
-    const first = rowSpecs[start]
+    const first = analyses[start]
     if (!first.gaps.length || !first.innerBB) continue
 
     let shared = first.gaps
@@ -367,8 +279,8 @@ function selectTableRuns(rowSpecs) {
     let end = start + 1
 
     while (end < n) {
-      const prev = rowSpecs[end - 1]
-      const next = rowSpecs[end]
+      const prev = analyses[end - 1]
+      const next = analyses[end]
       if (!next.gaps.length || !next.innerBB) break
 
       const vGap = Math.max(0, next.innerBB.top - prev.innerBB.bottom)
@@ -388,10 +300,9 @@ function selectTableRuns(rowSpecs) {
     const rowCount = end - start
     if (rowCount < 2) continue
 
-    // 先頭行だけが極端に大きな縦ギャップを挟んで離れている場合（例: 合計金額 + 大余白 + 明細表）は、
-    // 残りの区間だけで Table になるなら先頭行を含めない
+    // 先頭行だけが極端に大きな縦ギャップを挟んで離れている場合（例: 合計金額 + 大余白 + 明細表）は棄却
     if (rowCount >= 3) {
-      const restMed = medianValue(rowGaps.slice(1))
+      const restMed = median(rowGaps.slice(1))
       if (rowGaps[0] > Math.max(restMed * 2.5, 20)) continue
     }
 
@@ -406,7 +317,6 @@ function selectTableRuns(rowSpecs) {
 
   if (!candidates.length) return []
 
-  // 列数（共通ギャップ本数）× 行数の大きい表から優先して非重複に確定する
   candidates.sort((a, b) =>
     b.score - a.score ||
     b.shared.length - a.shared.length ||
@@ -422,64 +332,41 @@ function selectTableRuns(rowSpecs) {
   return selected.sort((a, b) => a.start - b.start)
 }
 
-/**
- * 3 段階で VBox 内の行セルを横分割・表化する:
- *   1. 各行をフラットに HBox 裁断し、空白列（gap）を抽出する
- *   2. 並んだ HBox 群の空白列の共通集合から、最適な Table 区間を選ぶ
- *   3. Table 区間は Table 化、残りの単独行は HBox（stagedHBox 含む）として確定し内部を再帰分割する
- */
-function divideVBoxChildren(vbox, options) {
-  const { enableHBox = true, enableTable = true, stagedHBox = true, emitGaps = false } = options
+/** VBox 内の全行を先に横解析し、最適な Table 区間を確定したあと残りの行を HBox 化する */
+function divideVBoxChildren(vbox, { enableHBox = true, enableTable = true, stagedHBox = true, emitGaps = false } = {}) {
   const absorbed = absorbLineCells(vbox)
   const rawChildren = (absorbed.children ?? []).map(child => child.kind === 'cell' ? compressBoxes(child) : child)
   const nonCells = rawChildren.filter(node => node.kind !== 'cell')
   const cells = rawChildren.filter(node => node.kind === 'cell')
 
-  // フェーズ 1: 各行をフラットに横裁断（HBox 化）して空白列（gap）を得る
-  const rowSpecs = cells.map((node, idx) => {
-    const rawAnalysis = analyzeCell(node)
-    const valid = enableHBox ? validGaps(rawAnalysis.gaps, rawAnalysis.minEntityRight, rawAnalysis.maxEntityLeft) : []
-    const flatHBoxCell = valid.length
-      ? buildHBoxCell(`${vbox.id}/cell/${idx + 1}`, `cell#${idx + 1}`, rawAnalysis, valid, { emitGaps })
-      : node
-    return extractRowSpec(flatHBoxCell, rawAnalysis)
-  })
-
-  // フェーズ 2: HBox 群の空白列（gap）から最適な Table 区間を選ぶ
-  const tableRuns = enableTable ? selectTableRuns(rowSpecs) : []
+  const analyses = cells.map(analyzeCell)
+  const tableRuns = enableTable ? selectTableRuns(analyses) : []
   const tableByStart = new Map(tableRuns.map(run => [run.start, run]))
 
-  // フェーズ 3: Table 区間と単独 HBox 行を確定し、内部を再帰分割する
   const tableRanges = []
   const resultCells = []
   let cellNumber = 0
   let i = 0
-  while (i < rowSpecs.length) {
+  while (i < analyses.length) {
     const number = ++cellNumber
     const cellId = vbox.id + '/cell/' + number
     const label = 'cell#' + number
     const run = tableByStart.get(i)
     if (run) {
-      const slice = rowSpecs.slice(run.start, run.end).map(spec => spec.rawAnalysis)
       const cuts = run.shared.map(({ start, end }) => (start + end) / 2)
-      const tableCell = buildTableCell(cellId, label, slice, cuts)
-      const recurredTable = tableCell.with({
-        children: tableCell.children.map(child => divideRecursive(child, options)),
-      })
-      tableRanges.push({ top: recurredTable.top, bottom: recurredTable.bottom })
-      resultCells.push(recurredTable)
+      const tableCell = buildTableCell(cellId, label, analyses.slice(run.start, run.end), cuts)
+      tableRanges.push({ top: tableCell.top, bottom: tableCell.bottom })
+      resultCells.push(tableCell)
       i = run.end
     } else {
-      const rawAnalysis = rowSpecs[i].rawAnalysis
-      const valid = enableHBox ? validGaps(rawAnalysis.gaps, rawAnalysis.minEntityRight, rawAnalysis.maxEntityLeft) : []
-      let rowCell
+      const first = analyses[i]
+      const valid = enableHBox ? validGaps(first.gaps, first.minEntityRight, first.maxEntityLeft) : []
       if (valid.length) {
         const chosen = pickHBoxGaps(valid, stagedHBox)
-        rowCell = buildHBoxCell(cellId, label, rawAnalysis, chosen, { emitGaps })
+        resultCells.push(buildHBoxCell(cellId, label, first, chosen, { emitGaps }))
       } else {
-        rowCell = rawAnalysis.cell.with({ id: cellId, label })
+        resultCells.push(first.cell.with({ id: cellId, label }))
       }
-      resultCells.push(rowCell.with({ children: (rowCell.children ?? []).map(child => divideRecursive(child, options)) }))
       i++
     }
   }
@@ -491,8 +378,7 @@ function divideVBoxChildren(vbox, options) {
       !tableRanges.some(r => node.top >= r.top - PT.CONTACT && node.bottom <= r.bottom + PT.CONTACT))
     : nonCells
 
-  const recurredNonCells = keptNonCells.map(child => divideRecursive(child, options))
-  return absorbed.with({ children: [...recurredNonCells, ...resultCells].sort(Box.readingOrder) })
+  return absorbed.with({ children: [...keptNonCells, ...resultCells].sort(Box.readingOrder) })
 }
 
 const splittableKinds = new Set(['page', 'cell', 'td', 'frame', 'rect'])
@@ -543,7 +429,8 @@ function divideRecursive(node, options) {
   if (node._crystallized) return node
 
   if (node.isVBox) {
-    return divideVBoxChildren(node, options)
+    const divided = divideVBoxChildren(node, options)
+    return divided.with({ children: divided.children.map(child => divideRecursive(child, options)) })
   }
 
   if (node.kind === 'hbox') {
@@ -561,7 +448,8 @@ function divideRecursive(node, options) {
       if (enableVBox) {
         const vertical = divideNodeVertically(compressed, { emitGaps })
         if (vertical !== compressed) {
-          return divideVBoxChildren(vertical, options)
+          const divided = divideVBoxChildren(vertical, options)
+          return divided.with({ children: divided.children.map(child => divideRecursive(child, options)) })
         }
       }
       if (enableHBox) {

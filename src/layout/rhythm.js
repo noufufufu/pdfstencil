@@ -70,7 +70,7 @@ export function splitRuns(items, { gapBetween, canJoin = () => true, minLength =
   return runs
 }
 
-function median(values) {
+export function median(values) {
   if (!values.length) return 0
   const sorted = [...values].sort((a, b) => a - b)
   const mid = Math.floor(sorted.length / 2)
