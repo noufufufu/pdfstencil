@@ -243,6 +243,52 @@ test('groupRepeatingBlocks: 既存のテキスト段落統合(rhythm.js)が壊�
   assert.equal(selectNodes(docRoot, '/page#1/repeat', { docRoot, totalPages: 1 }).length, 0)
 })
 
+test('horizontalBoxes: 先行HBox裁断後の最適Table選択で、上の2列行が下の5列テーブルを奪わない', () => {
+  const strings = []
+  let sid = 0
+  const addStr = (label, left, top, right, bottom) => {
+    strings.push({
+      id: `t${++sid}`,
+      kind: 'string',
+      label,
+      left, top, right, bottom,
+      lineHeight: bottom - top,
+    })
+  }
+
+  // 上の2列行（合計金額）: ギャップは [190..300] の1本のみ
+  addStr('合計金額', 141, 250, 190, 264)
+  addStr('¥198,000', 300, 248, 390, 269)
+
+  // 下の5列テーブル（ヘッダ + 明細3行、うち1行は品名内に余分なスペースあり）
+  const rows = [
+    [['項目', 150, 175], ['数量', 301, 322], ['単位', 347, 368], ['単価', 408, 430], ['小計', 498, 518]],
+    [['デスクチェア', 42, 130], ['（エルゴ）', 145, 210], ['5', 308, 316], ['脚', 352, 364], ['45,000', 402, 436], ['45,000', 492, 526]],
+    [['昇降式デスク', 42, 130], ['5', 308, 316], ['台', 352, 364], ['80,000', 402, 436], ['80,000', 492, 526]],
+    [['モニターアーム', 42, 140], ['10', 305, 319], ['個', 352, 364], ['8,000', 406, 434], ['8,000', 496, 524]],
+  ]
+  let y = 292
+  for (const row of rows) {
+    for (const [text, l, r] of row) addStr(text, l, y, r, y + 12)
+    y += 28
+  }
+
+  const pageRoot = buildLayout(strings, [], { width: 595, height: 842 }, 1)
+  const docRoot = createDocumentRoot(new Map([[1, pageRoot]]), 1)
+  const tables = selectNodes(docRoot, '/page#1/table', { docRoot, totalPages: 1 })
+  assert.equal(tables.length, 1, '明細テーブルが1つだけ検出されること')
+
+  const trs = (tables[0].children ?? []).filter(c => c.kind === 'tr')
+  assert.equal(trs.length, 4, '合計金額を巻き込まずヘッダ+明細3行の4行になること')
+  for (const tr of trs) {
+    const tds = (tr.children ?? []).filter(c => c.kind === 'td')
+    assert.equal(tds.length, 5, '品名内スペースがあっても全行5列で揃うこと')
+  }
+
+  const hboxes = selectNodes(docRoot, '/page#1/hbox', { docRoot, totalPages: 1 })
+  assert.equal(hboxes.length, 1, '合計金額行が独立したHBoxとして残ること')
+})
+
 let passed = 0
 for (const { name, fn } of tests) {
   try {
