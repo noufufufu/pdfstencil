@@ -48,7 +48,7 @@ function gridVariantTitle(v) {
     `最小グリッド: ${v.gridSize ? `${v.gridSize}pt` : 'OFF'} (同構成: ${sizes})`,
     `Table: ${v.tables.length ? v.tables.join(', ') : 'なし'}`,
     `Repeat: ${v.repeats.length ? v.repeats.map(n => `${n}件`).join(', ') : 'なし'}`,
-    `HBox: ${v.totalHbox} (表内 ${v.tableInnerHbox}) / 表内段落: ${v.tableInnerText} / 枠線: ${v.frames}`,
+    `表外HBox: ${v.outerHbox} / 枠線: ${v.frames}`,
   ].join('\n')
 }
 const showGuides = ref(true)
