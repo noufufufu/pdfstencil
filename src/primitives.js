@@ -216,9 +216,13 @@ export function graphicsCollector(viewport) {
     const transformed = points.map(([x,y]) => [a*x+c*y+e, b*x+d*y+f])
     const parts = rectangle ? [transformed] : transformed.slice(1).map((p,i) => [transformed[i],p])
     if (!rectangle && contour.closed && points.length > 2) parts.push([transformed.at(-1), transformed[0]])
+    // 2D 矩形（rect）はストローク中心線を論理境界とし、隣接セルの線幅ぶん重複による VBox/HBox 分割阻害を防ぐ。
+    // 1D 罫線（rule）は線幅を持たせるため ±dx, ±dy を維持する。
+    const padX = rectangle ? 0 : dx
+    const padY = rectangle ? 0 : dy
     parts.forEach((part,i) => {
       const xs = part.map(p=>p[0]), ys = part.map(p=>p[1])
-      const box = intersectBounds([Math.min(...xs)-dx, Math.min(...ys)-dy, Math.max(...xs)+dx, Math.max(...ys)+dy])
+      const box = intersectBounds([Math.min(...xs)-padX, Math.min(...ys)-padY, Math.max(...xs)+padX, Math.max(...ys)+padY])
       if (!box) return
       const node = { id: id+'-'+i, kind: rectangle ? 'rect' : 'rule', label: rectangle ? '矩形' : '罫線', ...box }
       if (rectangle) Object.assign(node, paint)

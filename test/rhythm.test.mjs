@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { OPS } from 'pdfjs-dist'
 import {
   Box,
   buildLayout,
@@ -10,6 +11,7 @@ import {
 } from '../src/layout/index.js'
 import { evaluateStencil } from '../src/stencil.js'
 import { createExprFromPdfNode } from '../src/stencilTree.js'
+import { graphicsCollector } from '../src/primitives.js'
 import { absolutePath, indexTree, selectNodes, createDocumentRoot } from '../src/treeQuery.js'
 
 const tests = []
@@ -429,6 +431,53 @@ test('frames: 角に2pt以内の隙間や同軸1pt割れがあっても枠線と
   const aaRects = selectNodes(aaDoc, '/page#1//rect', { docRoot: aaDoc, totalPages: 1 })
   assert.equal(aaFrames.length, 1, '多重アンチエイリアス線から単一の枠線だけが作られること')
   assert.equal(aaRects.length, 0, '枠線を構成した多重太線がすべて吸収されること')
+})
+
+test('primitives: 枠線つき矩形(rect)はストローク中心線BBになり隣接セルが重ならずTable化できる（罫線ruleは線幅を維持）', () => {
+  const viewport = { width: 200, height: 200, transform: [1, 0, 0, 1, 0, 0] }
+  const collector = graphicsCollector(viewport)
+  // packed constructPath: 0=moveTo, 1=lineTo, 4=closePath
+  const rectPath = (x1, y1, x2, y2) => new Float32Array([0, x1, y1, 1, x2, y1, 1, x2, y2, 1, x1, y2, 4])
+  const linePath = (x1, y1, x2, y2) => new Float32Array([0, x1, y1, 1, x2, y2])
+  const fnArray = [
+    OPS.setLineWidth,
+    OPS.constructPath, OPS.constructPath,
+    OPS.constructPath, OPS.constructPath,
+    OPS.constructPath,
+  ]
+  const argsArray = [
+    [2],
+    [OPS.stroke, [rectPath(10, 20, 50, 40)]],
+    [OPS.stroke, [rectPath(50, 20, 90, 40)]],
+    [OPS.fillStroke, [rectPath(10, 40, 50, 60)]],
+    [OPS.fillStroke, [rectPath(50, 40, 90, 60)]],
+    [OPS.stroke, [linePath(10, 80, 90, 80)]],
+  ]
+  const list = { fnArray, argsArray }
+  for (let i = 0; i < fnArray.length; i++) collector.visit(i, list)
+
+  const rects = collector.boxes.filter(b => b.kind === 'rect')
+  const rules = collector.boxes.filter(b => b.kind === 'rule')
+  assert.equal(rects.length, 4)
+  assert.equal(rects[0].right, 50, 'rect 右端が線幅で膨らまないこと')
+  assert.equal(rects[1].left, 50, '隣接 rect 左端とちょうど接すること')
+  assert.equal(rects[0].bottom, 40)
+  assert.equal(rects[2].top, 40)
+  assert.equal(rules.length, 1)
+  assert.equal(rules[0].top, 79, 'rule はストローク幅の半分(1pt)を維持すること')
+  assert.equal(rules[0].bottom, 81)
+
+  const strings = [
+    { id: 'c1', kind: 'string', label: 'A', left: 20, top: 25, right: 30, bottom: 35, lineHeight: 10 },
+    { id: 'c2', kind: 'string', label: 'B', left: 60, top: 25, right: 70, bottom: 35, lineHeight: 10 },
+    { id: 'c3', kind: 'string', label: 'C', left: 20, top: 45, right: 30, bottom: 55, lineHeight: 10 },
+    { id: 'c4', kind: 'string', label: 'D', left: 60, top: 45, right: 70, bottom: 55, lineHeight: 10 },
+  ]
+  const pageRoot = buildLayout(strings, rects, { width: 200, height: 200 }, 1, { gridSize: 0 })
+  const docRoot = createDocumentRoot(new Map([[1, pageRoot]]), 1)
+  const tables = selectNodes(docRoot, '/page#1//table', { docRoot, totalPages: 1 })
+  assert.equal(tables.length, 1, '隣接する枠線つき矩形グリッドがgrid=0でTable化されること')
+  assert.equal((tables[0].children ?? []).filter(c => c.kind === 'tr').length, 2)
 })
 
 let passed = 0
