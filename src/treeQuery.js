@@ -13,7 +13,7 @@ export function indexTree(root) {
   return { flat, meta }
 }
 
-const STRUCTURAL_KINDS = new Set(['page', 'table', 'tr', 'td'])
+const STRUCTURAL_KINDS = new Set(['page', 'table', 'tr', 'td', 'repeat', 'group'])
 
 export function nodeTag(node) {
   if (STRUCTURAL_KINDS.has(node.kind)) return node.kind

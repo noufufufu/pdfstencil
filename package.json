@@ -28,9 +28,10 @@
     "build:runtime": "node scripts/build-runtime-lib.mjs",
     "prepare": "npm run build:runtime",
     "preview": "vite preview",
-    "test": "npm run test:stencil && npm run test:client && npm run test:layout",
+    "test": "npm run test:stencil && npm run test:client && npm run test:rhythm && npm run test:layout",
     "test:layout": "node test/layout-snapshot.test.mjs",
     "test:stencil": "node test/stencil.test.mjs",
+    "test:rhythm": "node test/rhythm.test.mjs",
     "test:sample": "node test/sample-corpus.test.mjs",
     "test:client": "node test/client-export.test.mjs",
     "capture:snapshots": "node test/capture-snapshots.mjs"

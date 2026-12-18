@@ -83,6 +83,23 @@ export function createExprFromPdfNode(pdfNode, selectPath) {
       },
     }
   }
+  if (pdfNode.kind === 'repeat') {
+    const groupSelect = selectPath ? `${selectPath}/group` : 'group'
+    return {
+      suggestedKey: 'items',
+      expr: {
+        kind: 'apply-as-array',
+        select: groupSelect,
+        templates: [
+          {
+            match: 'group',
+            kind: 'properties',
+            properties: {},
+          },
+        ],
+      },
+    }
+  }
   return {
     suggestedKey: 'field',
     expr: { kind: 'value-of', select: selectPath || '' },

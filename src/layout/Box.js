@@ -3,7 +3,7 @@ import { near } from './axis.js'
 
 export const UNPAINTED_KINDS = new Set(['whitespace', 'gap', 'bbox', 'clip', 'text-clip'])
 export const EXPLICIT_BOUNDARY_KINDS = new Set(['rect', 'frame', 'thick-line', 'rule'])
-export const WHITESPACE_CONTAINER_KINDS = new Set(['page', 'rect', 'cell', 'td', 'frame', 'hbox', 'table', 'tr'])
+export const WHITESPACE_CONTAINER_KINDS = new Set(['page', 'rect', 'cell', 'td', 'frame', 'hbox', 'table', 'tr', 'repeat', 'group'])
 export const ENTITY_KINDS = new Set(['string', 'text', 'image', 'path'])
 
 export class Box {

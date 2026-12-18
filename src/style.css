@@ -238,6 +238,8 @@ nav strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; fon
 .box-swatch[data-paint="pattern"] { background: repeating-linear-gradient(135deg, #74889c 0 2px, #e9eef4 2px 4px); }
 .box-swatch[data-paint="transparent"] { background: repeating-conic-gradient(#c6ced8 0% 25%, white 0% 50%) 0 / 6px 6px; }
 .box-name[data-kind="page"] { font-weight: 700; }
+.box-name[data-kind="repeat"] { font-weight: 700; color: #6d28d9; }
+.box-name[data-kind="group"] { font-weight: 600; color: #7c3aed; }
 .box-name[data-kind="gap"] { color: #0369a1; font-size: .76rem; font-style: italic; }
 .box-name[data-kind="gap"][data-orientation="vertical"] { color: #047857; }
 .box-branch > .box-entry { padding-inline-start: var(--tree-toggle); white-space: nowrap; }

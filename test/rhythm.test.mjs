@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict'
+import {
+  Box,
+  buildLayout,
+  findPeriodicGroups,
+  groupByAnchor,
+  groupRepeatingBlocks,
+  splitRuns,
+} from '../src/layout/index.js'
+import { evaluateStencil } from '../src/stencil.js'
+import { createExprFromPdfNode } from '../src/stencilTree.js'
+import { absolutePath, indexTree, selectNodes, createDocumentRoot } from '../src/treeQuery.js'
+
+const tests = []
+function test(name, fn) {
+  tests.push({ name, fn })
+}
+
+test('groupByAnchor: 近いアンカー座標のみ同一グループに束ねる', () => {
+  const items = [
+    { id: 'a', x: 50, h: 12 },
+    { id: 'b', x: 51, h: 12 },
+    { id: 'c', x: 200, h: 12 },
+    { id: 'd', x: 200.5, h: 12 },
+  ]
+  const groups = groupByAnchor(items, {
+    anchorOf: item => item.x,
+    toleranceOf: item => item.h * 0.1,
+  })
+  assert.equal(groups.length, 2)
+  assert.deepEqual(groups[0].map(i => i.id), ['a', 'b'])
+  assert.deepEqual(groups[1].map(i => i.id), ['c', 'd'])
+})
+
+test('splitRuns: ギャップのリズム段差で連続ランを分割する', () => {
+  const items = [0, 1, 2, 3, 4]
+  const gaps = [4, 4.2, 16, 4]
+  const runs = splitRuns(items, {
+    gapBetween: (_prev, _next, i) => gaps[i - 1],
+    canJoin: (_run, runGaps, _next, gap) => {
+      const prevGap = runGaps.at(-1)
+      return prevGap === undefined || gap <= prevGap * 1.8
+    },
+    minLength: 2,
+  })
+  assert.equal(runs.length, 2)
+  assert.deepEqual(runs[0].items, [0, 1, 2])
+  assert.deepEqual(runs[1].items, [3, 4])
+})
+
+test('findPeriodicGroups: a19.pdf型の周期2×5回を正位相で抽出し、ヘッダと右寄せページ番号を弾く', () => {
+  const items = [
+    { kind: 'title', left: 110, width: 374, height: 32 },
+    { kind: 'point', left: 58, width: 419, height: 35 },
+    { kind: 'box', left: 56, width: 429, height: 51 },
+    // 5 回の [見出し, 枠]
+    { kind: 'head', left: 53, width: 291, height: 22 },
+    { kind: 'frame', left: 53, width: 430, height: 76 },
+    { kind: 'head', left: 53, width: 322, height: 21 },
+    { kind: 'frame', left: 53, width: 430, height: 76 },
+    { kind: 'head', left: 53, width: 302, height: 21 },
+    { kind: 'frame', left: 53, width: 430, height: 76 },
+    { kind: 'head', left: 53, width: 283, height: 21 },
+    { kind: 'frame', left: 53, width: 430, height: 76 },
+    { kind: 'head', left: 53, width: 398, height: 21 },
+    { kind: 'frame', left: 53, width: 430, height: 76 },
+    // ページ番号 19
+    { kind: 'leaf', left: 475, width: 9, height: 6 },
+  ]
+  const gaps = [4.1, 5.0, 13.4, 3.5, 5.3, 3.7, 5.2, 3.8, 5.0, 4.0, 4.9, 4.1, 4.5]
+  const ranges = findPeriodicGroups(items, gaps, {
+    isSimilar: (a, b) => a.kind === b.kind && Math.abs(a.left - b.left) < 10,
+  })
+  assert.equal(ranges.length, 1)
+  assert.equal(ranges[0].start, 3)
+  assert.equal(ranges[0].end, 13)
+  assert.equal(ranges[0].period, 2)
+  assert.equal(ranges[0].repeats, 5)
+})
+
+test('findPeriodicGroups: 2回だけの繰り返しでは暴走しない', () => {
+  const items = [
+    { kind: 'head' }, { kind: 'frame' },
+    { kind: 'head' }, { kind: 'frame' },
+  ]
+  const gaps = [3.5, 10, 3.5]
+  const ranges = findPeriodicGroups(items, gaps, {
+    isSimilar: (a, b) => a.kind === b.kind,
+    minRepeats: 3,
+  })
+  assert.equal(ranges.length, 0)
+})
+
+test('findPeriodicGroups: 途中に大セクション区切りがあれば2つの独立リピートへ分かれる', () => {
+  const items = [
+    { kind: 'head' }, { kind: 'frame' },
+    { kind: 'head' }, { kind: 'frame' },
+    { kind: 'head' }, { kind: 'frame' },
+    { kind: 'head' }, { kind: 'frame' },
+    { kind: 'head' }, { kind: 'frame' },
+    { kind: 'head' }, { kind: 'frame' },
+  ]
+  const gaps = [3, 6, 3, 6, 3, 36, 3, 6, 3, 6, 3]
+  const ranges = findPeriodicGroups(items, gaps, {
+    isSimilar: (a, b) => a.kind === b.kind,
+  })
+  assert.equal(ranges.length, 2)
+  assert.deepEqual(ranges.map(r => [r.start, r.end, r.repeats]), [[0, 6, 3], [6, 12, 3]])
+})
+
+test('findPeriodicGroups: 同質列は明確なgap段差があるときのみ周期2として切る', () => {
+  const items = Array.from({ length: 6 }, () => ({ kind: 'row' }))
+  const flatGaps = [5, 5, 5, 5, 5]
+  const flatResult = findPeriodicGroups(items, flatGaps, {
+    isSimilar: (a, b) => a.kind === b.kind,
+  })
+  assert.equal(flatResult.length, 0)
+
+  const groupedGaps = [2, 12, 2, 12, 2]
+  const groupedResult = findPeriodicGroups(items, groupedGaps, {
+    isSimilar: (a, b) => a.kind === b.kind,
+  })
+  assert.equal(groupedResult.length, 1)
+  assert.equal(groupedResult[0].period, 2)
+  assert.equal(groupedResult[0].repeats, 3)
+})
+
+test('buildLayout + Stencil: 擬似a19レイアウトからrepeat > group×5を検出し配列抽出できる', () => {
+  const strings = []
+  const graphics = []
+  let sid = 0
+  let gid = 0
+  const addStr = (label, left, top, right, bottom) => {
+    strings.push({
+      id: `s${++sid}`,
+      kind: 'string',
+      label,
+      left, top, right, bottom,
+      lineHeight: bottom - top,
+      fontKey: '["f1",12,0,0,12]',
+    })
+  }
+  const addRect = (left, top, right, bottom) => {
+    graphics.push({
+      id: `g${++gid}`,
+      kind: 'rect',
+      label: '矩形',
+      left, top, right, bottom,
+      strokeColor: '#000000',
+      fillColor: 'none',
+    })
+  }
+
+  // 上部ヘッダ（左端・幅が異なる）
+  addStr('第5回 短母音', 180, 20, 340, 38)
+  addStr('POINT! 読めるようにしましょう。', 80, 60, 420, 74)
+
+  // 5 ブロックの [見出し行(HBox) + 枠(rect内に単語)]
+  const labels = [
+    ['1', 'A a', 'ant', 'apple'],
+    ['2', 'O o', 'on', 'orange'],
+    ['3', 'U u', 'up', 'under'],
+    ['4', 'E e', 'egg', 'end'],
+    ['5', 'I i', 'ink', 'in'],
+  ]
+  let y = 120
+  for (const [num, vowel, w1, w2] of labels) {
+    // 見出し行 (HBox: 番号 + 発音 + 説明)
+    addStr(num, 53, y, 70, y + 18)
+    addStr(vowel, 110, y, 170, y + 18)
+    addStr(`${vowel} の読み方`, 240, y, 360, y + 18)
+    y += 18 + 3.5 // 狭い内部 gap
+
+    // 例題枠
+    addRect(53, y, 483, y + 70)
+    addStr(w1, 90, y + 40, 150, y + 56)
+    addStr(w2, 220, y + 40, 290, y + 56)
+    y += 70 + 6.0 // 広い境界 gap
+  }
+
+  // 右寄せページ番号 19
+  addStr('19', 475, y + 4, 488, y + 14)
+
+  const pageRoot = buildLayout(strings, graphics, { width: 516, height: 728 }, 1)
+  const docRoot = createDocumentRoot(new Map([[1, pageRoot]]), 1)
+  const repeatNodes = selectNodes(docRoot, '/page#1/repeat', { docRoot, totalPages: 1 })
+  assert.equal(repeatNodes.length, 1, 'repeat ノードが1つ検出されること')
+
+  const repeatNode = repeatNodes[0]
+  const groups = (repeatNode.children ?? []).filter(c => c.kind === 'group')
+  assert.equal(groups.length, 5, 'group ノードが5件検出されること')
+
+  // ヘッダとページ番号 19 は repeat に含まれないこと
+  assert.ok(repeatNode.top >= 119, 'ヘッダを巻き込まないこと')
+  assert.ok(repeatNode.bottom < y, 'ページ番号19を巻き込まないこと')
+
+  // StencilTree の自動式生成 + evaluateStencil で配列抽出できること
+  const idx = indexTree(pageRoot)
+  const repeatPath = absolutePath(idx, repeatNode, 1)
+  assert.equal(repeatPath, '/page#1/repeat')
+
+  const generated = createExprFromPdfNode(repeatNode, repeatPath)
+  assert.equal(generated.expr.kind, 'apply-as-array')
+  assert.equal(generated.expr.select, '/page#1/repeat/group')
+
+  generated.expr.templates[0].properties = {
+    number: { kind: 'value-of', select: 'hbox[1]/number', type: 'number' },
+    vowel: { kind: 'value-of', select: 'hbox[1]/string[1]' },
+    firstWord: { kind: 'value-of', select: 'hbox[2]/string[1]' },
+    secondWord: { kind: 'value-of', select: 'hbox[2]/string[2]' },
+  }
+  const stencil = {
+    version: 2,
+    gridSize: 0,
+    root: { kind: 'properties', properties: { sections: generated.expr } },
+  }
+  const extracted = evaluateStencil(stencil, new Map([[1, pageRoot]]), 1)
+  assert.equal(extracted.sections.length, 5)
+  assert.deepEqual(extracted.sections.map(s => s.number), [1, 2, 3, 4, 5])
+  assert.deepEqual(extracted.sections.map(s => s.vowel), ['A a', 'O o', 'U u', 'E e', 'I i'])
+  assert.deepEqual(extracted.sections.map(s => s.firstWord), ['ant', 'on', 'up', 'egg', 'ink'])
+  assert.deepEqual(extracted.sections.map(s => s.secondWord), ['apple', 'orange', 'under', 'end', 'in'])
+
+  // repeatGroups: false で OFF にできること
+  const withoutRepeat = buildLayout(strings, graphics, { width: 516, height: 728 }, 1, {
+    pipeline: { repeatGroups: false },
+  })
+  const docNoRepeat = createDocumentRoot(new Map([[1, withoutRepeat]]), 1)
+  assert.equal(selectNodes(docNoRepeat, '/page#1/repeat', { docRoot: docNoRepeat, totalPages: 1 }).length, 0)
+})
+
+test('groupRepeatingBlocks: 既存のテキスト段落統合(rhythm.js)が壊れずに機能する', () => {
+  const strings = [
+    { id: 's1', kind: 'string', label: '1行目の文章です', left: 50, top: 100, right: 200, bottom: 112, lineHeight: 12 },
+    { id: 's2', kind: 'string', label: '2行目の文章です', left: 50, top: 116, right: 200, bottom: 128, lineHeight: 12 },
+    { id: 's3', kind: 'string', label: '別段落の文章です', left: 50, top: 160, right: 200, bottom: 172, lineHeight: 12 },
+  ]
+  const pageRoot = buildLayout(strings, [], { width: 500, height: 400 }, 1)
+  const docRoot = createDocumentRoot(new Map([[1, pageRoot]]), 1)
+  const texts = selectNodes(docRoot, '/page#1//text', { docRoot, totalPages: 1 })
+  assert.equal(texts.length, 1)
+  assert.equal((texts[0].children ?? []).length, 2)
+  assert.equal(selectNodes(docRoot, '/page#1/repeat', { docRoot, totalPages: 1 }).length, 0)
+})
+
+let passed = 0
+for (const { name, fn } of tests) {
+  try {
+    await fn()
+    console.log(`PASS ${name}`)
+    passed++
+  } catch (err) {
+    console.error(`FAIL ${name}`)
+    console.error(err)
+    process.exitCode = 1
+  }
+}
+console.log(`\nSummary: ${passed}/${tests.length} test(s) passed`)

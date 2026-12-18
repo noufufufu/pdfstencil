@@ -1,23 +1,11 @@
 import { Box } from './Box.js'
 import { PT, RATIO } from './tolerances.js'
+import { groupByAnchor, splitRuns } from './rhythm.js'
 
 const alignmentLabels = {
   left: 'Text（左寄せ）',
   right: 'Text（右寄せ）',
   center: 'Text（中央寄せ）',
-}
-
-/** 同じ揃え軸（左端 / 右端 / 中央）に乗る文字列群を粗くグルーピングする */
-function baselineGroups(strings, side) {
-  const groups = []
-  let reach = -Infinity
-  for (const box of strings.toSorted((a, b) => a.anchor(side) - b.anchor(side))) {
-    const edge = box.anchor(side)
-    if (edge > reach) groups.push([])
-    groups.at(-1).push(box)
-    reach = Math.max(reach, edge + box.height * RATIO.TEXT_BASELINE)
-  }
-  return groups
 }
 
 /** 2 行の間に水平罫線・太線や矩形の境界が挟まっているか */
@@ -33,72 +21,54 @@ function crossesSeparator(previous, box, separators, containers) {
   return containers.some(rect => rect.contains(previous) !== rect.contains(box))
 }
 
-/** 縦に連続するテキストブロック候補（高さ・揃え軸のばらつきを保持） */
-class BaselineRun {
-  constructor(side) {
-    this.side = side
-    this.children = []
-    this.minHeight = Infinity
-    this.maxHeight = 0
-    this.minEdge = Infinity
-    this.maxEdge = -Infinity
-  }
-
-  get last() {
-    return this.children.at(-1)
-  }
-
-  canAppend(box, separators, containers) {
-    const previous = this.last
-    if (!previous) return true
-
-    const height = box.height
-    const edge = box.anchor(this.side)
-    const gap = previous.verticalGapTo(box)
-    const pairHeight = Math.min(previous.height, height)
-    if (gap < -pairHeight * RATIO.TEXT_OVERLAP || gap > pairHeight) return false
-
-    const shortest = Math.min(this.minHeight, height)
-    const tallest = Math.max(this.maxHeight, height)
-    if (tallest - shortest > tallest * RATIO.TEXT_HEIGHT_DIFF) return false
-
-    const edgeSpread = Math.max(this.maxEdge, edge) - Math.min(this.minEdge, edge)
-    if (edgeSpread > shortest * RATIO.TEXT_BASELINE) return false
-
-    return !crossesSeparator(previous, box, separators, containers)
-  }
-
-  append(box) {
-    const height = box.height
-    const edge = box.anchor(this.side)
-    this.children.push(box)
-    this.minHeight = Math.min(this.minHeight, height)
-    this.maxHeight = Math.max(this.maxHeight, height)
-    this.minEdge = Math.min(this.minEdge, edge)
-    this.maxEdge = Math.max(this.maxEdge, edge)
-  }
-}
-
 function runsOnBaseline(group, side, separators, containers) {
-  const runs = []
-  let current = new BaselineRun(side)
-  for (const box of group.toSorted(Box.readingOrder)) {
-    if (!current.canAppend(box, separators, containers)) {
-      if (current.children.length > 1) runs.push(current)
-      current = new BaselineRun(side)
-    }
-    current.append(box)
-  }
-  if (current.children.length > 1) runs.push(current)
-  return runs
+  const ordered = group.toSorted(Box.readingOrder)
+  const runs = splitRuns(ordered, {
+    gapBetween: (prev, next) => prev.verticalGapTo(next),
+    canJoin: (run, _runGaps, box, gap) => {
+      const previous = run.at(-1)
+      const height = box.height
+      const pairHeight = Math.min(previous.height, height)
+      if (gap < -pairHeight * RATIO.TEXT_OVERLAP || gap > pairHeight) return false
+
+      let minHeight = height
+      let maxHeight = height
+      let minEdge = box.anchor(side)
+      let maxEdge = minEdge
+      for (const item of run) {
+        if (item.height < minHeight) minHeight = item.height
+        if (item.height > maxHeight) maxHeight = item.height
+        const edge = item.anchor(side)
+        if (edge < minEdge) minEdge = edge
+        if (edge > maxEdge) maxEdge = edge
+      }
+      if (maxHeight - minHeight > maxHeight * RATIO.TEXT_HEIGHT_DIFF) return false
+      if (maxEdge - minEdge > minHeight * RATIO.TEXT_BASELINE) return false
+
+      return !crossesSeparator(previous, box, separators, containers)
+    },
+    minLength: 2,
+  })
+  return runs.map(({ items }) => ({
+    children: items,
+    minHeight: Math.min(...items.map(item => item.height)),
+  }))
 }
 
+/**
+ * 揃え軸（左/右/中央）に沿った縦の連続文字列をテキストブロック（text）化する。
+ * 空間概念 rhythm.js の groupByAnchor / splitRuns にテキストの em 基準を適用するルール。
+ */
 export function groupTextBlocks(strings, separators = [], containers = []) {
   const blocks = []
   const grouped = new Set()
   for (const side of ['left', 'right', 'center']) {
     const candidates = strings.filter(box => !grouped.has(box) && box.top < box.bottom && box.left < box.right)
-    for (const group of baselineGroups(candidates, side)) {
+    const anchorGroups = groupByAnchor(candidates, {
+      anchorOf: box => box.anchor(side),
+      toleranceOf: box => box.height * RATIO.TEXT_BASELINE,
+    })
+    for (const group of anchorGroups) {
       if (group.length < 2) continue
       for (const { children, minHeight } of runsOnBaseline(group, side, separators, containers)) {
         const first = children[0]
@@ -214,8 +184,7 @@ function buildMergedParagraphCell(parentId, runIndex, runInfos) {
 
 /**
  * 分割・Table 結晶化後の確定コンテナ（VBox）内で、
- * 空白行 BB（gap）の高さリズムとセル内壁（貫通余白）を手がかりに
- * ぶったぎられた連続テキスト行を 1 つの段落（text）へ統合する。
+ * 空間概念 rhythm.js の splitRuns を用いて連続テキスト行を段落（text）へ統合する。
  */
 export function mergeTextParagraphs(node) {
   if (!node?.children?.length) return node
@@ -226,23 +195,58 @@ export function mergeTextParagraphs(node) {
 
   const ordered = recurred.toSorted(Box.readingOrder)
   const output = []
-  let run = []
-  let runGaps = []
+  let segInfos = []
+  let segGaps = []
   let pendingGap = null
   let mergedCount = 0
   let anyChanged = false
 
-  function flushRun() {
-    if (!run.length) return
-    if (run.length === 1) {
-      output.push(run[0].cell)
-    } else {
-      mergedCount++
-      output.push(buildMergedParagraphCell(node.id, mergedCount, run))
-      anyChanged = true
+  function flushSegment() {
+    if (!segInfos.length) {
+      if (pendingGap) {
+        output.push(pendingGap)
+        pendingGap = null
+      }
+      return
     }
-    run = []
-    runGaps = []
+    const runs = splitRuns(segInfos, {
+      gapBetween: (prev, next, idx) => {
+        const gNode = segGaps[idx - 1]
+        return gNode ? gNode.height : Math.max(0, next.top - prev.bottom)
+      },
+      canJoin: (run, runGaps, next, vGap) => {
+        const prev = run.at(-1)
+        const minEm = Math.min(prev.em, next.em)
+        const maxEm = Math.max(...run.map(r => r.em), next.em)
+        const minRunEm = Math.min(...run.map(r => r.em), next.em)
+
+        const gapWithinLimit = vGap <= minEm * 1.5
+        const heightSimilar = maxEm - minRunEm <= maxEm * 0.3
+        const horizontallyOverlaps = Math.min(prev.inkRight, next.inkRight) > Math.max(prev.inkLeft, next.inkLeft)
+        const prevGap = runGaps.length ? runGaps.at(-1) : null
+        const rhythmConsistent = prevGap === null || vGap <= Math.max(prevGap * 1.8, minEm * 0.8)
+        return gapWithinLimit && heightSimilar && horizontallyOverlaps && rhythmConsistent
+      },
+      minLength: 1,
+    })
+
+    for (let r = 0; r < runs.length; r++) {
+      const run = runs[r]
+      if (r > 0) {
+        const boundaryGap = segGaps[run.start - 1]
+        if (boundaryGap) output.push(boundaryGap)
+      }
+      if (run.items.length === 1) {
+        output.push(run.items[0].cell)
+      } else {
+        mergedCount++
+        output.push(buildMergedParagraphCell(node.id, mergedCount, run.items))
+        anyChanged = true
+      }
+    }
+
+    segInfos = []
+    segGaps = []
     if (pendingGap) {
       output.push(pendingGap)
       pendingGap = null
@@ -251,10 +255,10 @@ export function mergeTextParagraphs(node) {
 
   for (const child of ordered) {
     if (child.kind === 'gap' && child.orientation === 'horizontal') {
-      if (run.length > 0 && !pendingGap) {
+      if (segInfos.length > 0 && !pendingGap) {
         pendingGap = child
       } else {
-        flushRun()
+        flushSegment()
         output.push(child)
       }
       continue
@@ -262,39 +266,18 @@ export function mergeTextParagraphs(node) {
 
     const info = extractCellTextInfo(child)
     if (!info) {
-      flushRun()
+      flushSegment()
       output.push(child)
       continue
     }
 
-    if (!run.length) {
-      run.push(info)
-      continue
-    }
-
-    const prev = run.at(-1)
-    const vGap = pendingGap ? pendingGap.height : Math.max(0, info.top - prev.bottom)
-    const minEm = Math.min(prev.em, info.em)
-    const maxEm = Math.max(...run.map(r => r.em), info.em)
-    const minRunEm = Math.min(...run.map(r => r.em), info.em)
-
-    const gapWithinLimit = vGap <= minEm * 1.5
-    const heightSimilar = maxEm - minRunEm <= maxEm * 0.3
-    const horizontallyOverlaps = Math.min(prev.inkRight, info.inkRight) > Math.max(prev.inkLeft, info.inkLeft)
-    // すでに 2 行以上ある場合、急に大きな空白行（空行・セクション区切り）が来たら段落を切る
-    const prevGap = runGaps.length ? runGaps.at(-1) : null
-    const rhythmConsistent = prevGap === null || vGap <= Math.max(prevGap * 1.8, minEm * 0.8)
-
-    if (gapWithinLimit && heightSimilar && horizontallyOverlaps && rhythmConsistent) {
-      run.push(info)
-      runGaps.push(vGap)
+    if (segInfos.length > 0) {
+      segGaps.push(pendingGap)
       pendingGap = null
-    } else {
-      flushRun()
-      run.push(info)
     }
+    segInfos.push(info)
   }
-  flushRun()
+  flushSegment()
 
   if (!anyChanged) return node.with({ children: recurred })
   let cellNum = 0

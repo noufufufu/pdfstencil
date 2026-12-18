@@ -3,6 +3,7 @@ import { joinAdjacent, joinSinglesAcrossWhitespace } from './joinAdjacent.js'
 import { measureTargetLimits, measureWhitespace, whitespaceByContainer } from './whitespace.js'
 import { addCenteredRows } from './rows.js'
 import { groupTextBlocks, mergeTextParagraphs } from './textBlocks.js'
+import { groupRepeatingBlocks } from './repeats.js'
 import { divideVerticalBoxes } from './verticalBoxes.js'
 import { divideHorizontalBoxes } from './horizontalBoxes.js'
 import { expandTablesByGeometry } from './tableExpand.js'
@@ -14,6 +15,8 @@ import { annotateValueTypes } from './valueType.js'
 import { normalizeLayoutPipeline } from './pipeline.js'
 
 export { Box } from './Box.js'
+export { groupByAnchor, splitRuns, findPeriodicGroups } from './rhythm.js'
+export { groupRepeatingBlocks } from './repeats.js'
 export {
   LAYOUT_STEPS,
   LAYOUT_STEP_GROUPS,
@@ -168,20 +171,23 @@ export function buildLayout(
   // 4a. 空白行 BB（gap）と確定コンテナ内壁を使った後段の段落（text）統合
   const withParagraphs = steps.mergeParagraphs ? mergeTextParagraphs(divided) : divided
 
-  // 4b-4c. 中央ぞろえ行の検出・余白ボックス追加
-  let postDivided = withParagraphs
+  // 4b. 確定 VBox 内の gap リズム・周期性（3回以上）から repeat > group を抽出
+  const withRepeats = steps.repeatGroups ? groupRepeatingBlocks(withParagraphs) : withParagraphs
+
+  // 4c-4d. 中央ぞろえ行の検出・余白ボックス追加
+  let postDivided = withRepeats
   if (steps.whitespace || steps.centeredRows) {
     let limits
     let byContainer
     if (steps.whitespace) {
-      const whitespace = measureWhitespace(withParagraphs)
+      const whitespace = measureWhitespace(withRepeats)
       limits = whitespace.limits
       byContainer = whitespaceByContainer(whitespace)
     } else {
-      limits = measureTargetLimits(withParagraphs, box => box.kind === 'string' && box.left < box.right && box.top < box.bottom)
+      limits = measureTargetLimits(withRepeats, box => box.kind === 'string' && box.left < box.right && box.top < box.bottom)
       byContainer = new Map()
     }
-    postDivided = addWhitespace(withParagraphs, limits, byContainer, {
+    postDivided = addWhitespace(withRepeats, limits, byContainer, {
       enableCenteredRows: steps.centeredRows,
     })
   }
