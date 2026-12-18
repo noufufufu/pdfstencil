@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {
   Box,
   buildLayout,
+  collectGridVariants,
   findPeriodicGroups,
   groupByAnchor,
   groupRepeatingBlocks,
@@ -287,6 +288,31 @@ test('horizontalBoxes: 先行HBox裁断後の最適Table選択で、上の2列�
 
   const hboxes = selectNodes(docRoot, '/page#1/hbox', { docRoot, totalPages: 1 })
   assert.equal(hboxes.length, 1, '合計金額行が独立したHBoxとして残ること')
+})
+
+test('collectGridVariants: 同構造のgridSizeを1候補へ畳み、構造変化点だけを並べる', () => {
+  // 122.6 と 125.8（gap 3.2pt > 12*0.25）は grid=0,1 では 3 列 (2×3)、grid=5 で 125 へ丸まり 2 列 (2×2) に変わる
+  const strings = [
+    { id: 's1', kind: 'string', label: '項目A', left: 50, top: 100, right: 122.6, bottom: 112, lineHeight: 12 },
+    { id: 's2', kind: 'string', label: '数量1', left: 125.8, top: 100, right: 160, bottom: 112, lineHeight: 12 },
+    { id: 's3', kind: 'string', label: '1,000', left: 220, top: 100, right: 260, bottom: 112, lineHeight: 12 },
+    { id: 's4', kind: 'string', label: '項目B', left: 50, top: 130, right: 122.6, bottom: 142, lineHeight: 12 },
+    { id: 's5', kind: 'string', label: '数量2', left: 125.8, top: 130, right: 160, bottom: 142, lineHeight: 12 },
+    { id: 's6', kind: 'string', label: '2,000', left: 220, top: 130, right: 260, bottom: 142, lineHeight: 12 },
+  ]
+  const variants = collectGridVariants(strings, [], { width: 400, height: 300 }, 1, {
+    gridSteps: [0, 1, 2, 3, 5],
+  })
+  assert.ok(variants.length >= 2, '構造変化点が複数候補として分離されること')
+  assert.ok(variants.length < 5, '同一構造のgridSizeが重複排除されて畳まれること')
+  assert.deepEqual(
+    variants.flatMap(v => v.gridSizes).sort((a, b) => a - b),
+    [0, 1, 2, 3, 5],
+    'すべてのgridStepsがいずれかの候補へ過不足なく分類されること',
+  )
+  assert.equal(variants[0].gridSize, 0)
+  assert.deepEqual(variants[0].tables, ['2×3'])
+  assert.ok(variants.some(v => v.tables.join(',') === '2×2'), '大きいgridでの構造変化候補も抽出されること')
 })
 
 let passed = 0

@@ -300,6 +300,30 @@ nav strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; fon
 .view-tabs button[aria-pressed="true"] { background: #27578d; color: white; font-weight: 600; }
 .snap-control { display: inline-flex; align-items: center; gap: 6px; color: #24394f; font-variant-numeric: tabular-nums; }
 .snap-control input[type="range"] { width: 100px; accent-color: #27578d; }
+.grid-variants { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.grid-variant-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #b8c6d6;
+  background: white;
+  color: #334155;
+  font-size: .72rem;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.grid-variant-chip:hover { background: #edf3fa; border-color: #6b8db5; }
+.grid-variant-chip[aria-pressed="true"] {
+  background: #dce9fc;
+  border-color: #27578d;
+  color: #153f78;
+  font-weight: 600;
+}
+.grid-variant-pt { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 600; }
+.grid-variant-summary { color: #52667b; }
+.grid-variant-chip[aria-pressed="true"] .grid-variant-summary { color: #1d4ed8; }
 .snap-check { display: inline-flex; align-items: center; gap: 4px; color: #24394f; }
 .snap-stats { margin-left: auto; color: #52667b; font-variant-numeric: tabular-nums; }
 

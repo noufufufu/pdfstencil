@@ -197,3 +197,81 @@ export function buildLayout(
   const typed = steps.valueTypes ? annotateValueTypes(compressed) : compressed
   return stripInternalFlags(typed)
 }
+
+/** レイアウト木から Table（行×列）・Repeat（件数）・枠線数の構造要約を作る */
+export function summarizeLayoutStructure(root) {
+  const tables = []
+  const repeats = []
+  let frames = 0
+
+  function walk(node) {
+    if (!node) return
+    if (node.kind === 'table') {
+      const trs = (node.children ?? []).filter(c => c.kind === 'tr')
+      const maxCols = trs.reduce(
+        (max, tr) => Math.max(max, (tr.children ?? []).filter(c => c.kind === 'td').length),
+        0,
+      )
+      tables.push(`${trs.length}×${maxCols}`)
+    } else if (node.kind === 'repeat') {
+      const groups = (node.children ?? []).filter(c => c.kind === 'group')
+      repeats.push(groups.length)
+    }
+    if (node.kind === 'frame' || node.border) frames++
+    for (const child of node.children ?? []) walk(child)
+  }
+  walk(root)
+
+  const parts = []
+  if (tables.length) {
+    const detail = tables.length <= 3 ? `(${tables.join(',')})` : ''
+    parts.push(`表${tables.length}${detail}`)
+  }
+  if (repeats.length) parts.push(`反復${repeats.join(',')}`)
+  if (!parts.length) parts.push(frames ? `枠${frames}` : '表0')
+
+  const hasStructured = tables.length > 0 || repeats.length > 0
+  return {
+    tables,
+    repeats,
+    frames,
+    signature: hasStructured ? `T:${tables.join(',')}|R:${repeats.join(',')}` : `F:${frames}`,
+    summary: parts.join(' '),
+  }
+}
+
+/**
+ * 複数の gridSize 候補で buildLayout を試し、構造要約（Table / Repeat / 枠線）が
+ * 変化する代表的な切り出しバリエーションだけを重複排除して返す。
+ */
+export function collectGridVariants(
+  rawStrings,
+  rawGraphics,
+  viewport,
+  pageNumber,
+  { gridSteps = [0, 1, 2, 3, 5], pipeline, snapOptions } = {},
+) {
+  const bySig = new Map()
+  const variants = []
+  for (const gridSize of gridSteps) {
+    const built = buildLayout(rawStrings, rawGraphics, viewport, pageNumber, {
+      gridSize,
+      pipeline,
+      snapOptions,
+    })
+    const info = summarizeLayoutStructure(built)
+    const existing = bySig.get(info.signature)
+    if (existing) {
+      existing.gridSizes.push(gridSize)
+    } else {
+      const entry = {
+        gridSize,
+        gridSizes: [gridSize],
+        ...info,
+      }
+      bySig.set(info.signature, entry)
+      variants.push(entry)
+    }
+  }
+  return variants
+}

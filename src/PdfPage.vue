@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { extractPageInput, renderPage } from './renderPage.js'
-import { buildLayout } from './layout/index.js'
+import { buildLayout, collectGridVariants } from './layout/index.js'
 import { evaluateComputed, evaluateStencil, evaluateTransform, evaluateValidations, normalizeTableRows, toCsv } from './stencil.js'
 import { absolutePath, ancestorIds, findByPath, findStringAtPoint, indexTree, precedingString } from './treeQuery.js'
 import BoxNode from './BoxNode.vue'
@@ -30,6 +30,27 @@ const gridStepIndex = computed(() => {
   const idx = gridSteps.indexOf(props.gridSize ?? 0)
   return idx >= 0 ? idx : 0
 })
+const gridVariants = computed(() => {
+  const input = rawInput.value
+  if (!input) return []
+  return collectGridVariants(input.strings, input.graphics, input.viewport, input.pageNumber, {
+    gridSteps,
+    pipeline: props.layoutPipeline,
+    snapOptions: props.simplifyOptions,
+  })
+})
+function formatVariantSizes(sizes) {
+  return sizes.map(g => (g === 0 ? '0' : String(g))).join('/') + 'pt'
+}
+function gridVariantTitle(v) {
+  const sizes = v.gridSizes.map(g => (g ? `${g}pt` : 'OFF')).join(', ')
+  return [
+    `代表グリッド: ${v.gridSize ? `${v.gridSize}pt` : 'OFF'} (同構造: ${sizes})`,
+    `Table: ${v.tables.length ? v.tables.join(', ') : 'なし'}`,
+    `Repeat: ${v.repeats.length ? v.repeats.map(n => `${n}件`).join(', ') : 'なし'}`,
+    `枠線: ${v.frames}`,
+  ].join('\n')
+}
 const showGuides = ref(true)
 const tofuText = ref(true)
 const snapStats = ref({ movedBoxes: 0, maxDelta: 0, fontSizes: [] })
@@ -572,6 +593,20 @@ async function selectPathOnPage(path) {
               <input :value="gridStepIndex" type="range" min="0" :max="gridSteps.length - 1" step="1"
                 @input="emit('update:grid-size', gridSteps[Number($event.target.value)])">
             </label>
+            <div v-if="gridVariants.length" class="grid-variants" role="group" aria-label="グリッド別の切り出し候補">
+              <button
+                v-for="v in gridVariants"
+                :key="v.signature"
+                type="button"
+                class="grid-variant-chip"
+                :aria-pressed="v.gridSizes.includes(gridSize ?? 0)"
+                :title="gridVariantTitle(v)"
+                @click="emit('update:grid-size', v.gridSize)"
+              >
+                <span class="grid-variant-pt">{{ formatVariantSizes(v.gridSizes) }}</span>
+                <span class="grid-variant-summary">{{ v.summary }}</span>
+              </button>
+            </div>
             <template v-if="viewMode === 'simplified'">
               <label class="snap-check">
                 <input v-model="showGuides" type="checkbox"> 揃え軸
