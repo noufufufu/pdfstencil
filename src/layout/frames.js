@@ -9,9 +9,9 @@ function lineRuns(boxes, axis) {
   const tracks = []
   for (const box of boxes.toSorted((a, b) => a[axis.crossStart] - b[axis.crossStart])) {
     const track = tracks.at(-1)
-    if (track && box[axis.crossStart] < track.far && box[axis.crossEnd] > track.near) {
-      track.near = Math.max(track.near, box[axis.crossStart])
-      track.far = Math.min(track.far, box[axis.crossEnd])
+    if (track && box[axis.crossStart] <= track.far + PT.CONTACT && box[axis.crossEnd] >= track.near - PT.CONTACT) {
+      track.near = Math.min(track.near, box[axis.crossStart])
+      track.far = Math.max(track.far, box[axis.crossEnd])
       track.boxes.push(box)
     } else {
       tracks.push({ near: box[axis.crossStart], far: box[axis.crossEnd], boxes: [box] })
@@ -24,7 +24,7 @@ function lineRuns(boxes, axis) {
     let run
     for (const box of trackBoxes.sort((a, b) => a[axis.start] - b[axis.start])) {
       const start = box[axis.start], end = box[axis.end]
-      if (!run || start > run.end + PT.CONTACT) {
+      if (!run || start > run.end + PT.ALIGN) {
         run = {
           near: trackNear,
           far: trackFar,
@@ -53,7 +53,7 @@ function connectRuns(horizontal, vertical) {
     const bounds = new Box({ left: h.start, right: h.end, top: h.crossMin, bottom: h.crossMax })
     for (const v of vertical) {
       const other = new Box({ left: v.crossMin, right: v.crossMax, top: v.start, bottom: v.end })
-      if (!bounds.touches(other, PT.CONTACT) || !h.parts.some(a => v.parts.some(b => a.box.touches(b.box, PT.CONTACT)))) continue
+      if (!bounds.touches(other, PT.SAME_BOUNDS) || !h.parts.some(a => v.parts.some(b => a.box.touches(b.box, PT.SAME_BOUNDS)))) continue
       h.crossings.add(v)
       v.crossings.add(h)
     }
@@ -66,7 +66,7 @@ function findFrameCandidates(horizontal) {
     const sidesByBottom = new Map()
     for (const vertical of top.crossings) {
       for (const bottom of vertical.crossings) {
-        if (top.far >= bottom.near) continue
+        if (bottom.near - top.far <= PT.SAME_BOUNDS) continue
         if (!sidesByBottom.has(bottom)) sidesByBottom.set(bottom, [])
         sidesByBottom.get(bottom).push(vertical)
       }
@@ -75,7 +75,7 @@ function findFrameCandidates(horizontal) {
       // A vertical divider connected to both edges already separates adjacent candidates.
       for (let index = 1; index < sides.length; index++) {
         const left = sides[index - 1], right = sides[index]
-        if (left.far >= right.near) continue
+        if (right.near - left.far <= PT.SAME_BOUNDS) continue
         const divided = [...left.crossings].some(line =>
           line.near > top.far && line.far < bottom.near && right.crossings.has(line))
         if (divided) continue
@@ -312,6 +312,16 @@ function createFramesFromBorderedRects(rects, lines, existingFrames) {
   return created
 }
 
+function frameBorderSide(frame, line) {
+  const side = sharedBorderSide(frame, line)
+  if (side) return side
+  if (!frame.edges) return null
+  for (const edgeSide of edgeSides) {
+    if (frame.edges[edgeSide]?.some(part => part.boxId === line.id)) return edgeSide
+  }
+  return null
+}
+
 function absorbBorderLines(frames, lines) {
   const consumed = new Set()
   let changed = true
@@ -321,7 +331,7 @@ function absorbBorderLines(frames, lines) {
       if (consumed.has(line)) continue
       const hits = []
       for (const frame of frames) {
-        const side = sharedBorderSide(frame, line)
+        const side = frameBorderSide(frame, line)
         if (side) hits.push({ frame, side })
       }
       if (!hits.length) continue

@@ -385,6 +385,52 @@ test('horizontalBoxes: 1行枠の内側ギャップが上下のTable列境界と
   assert.equal(selectNodes(doc2, '/page#1/table', { docRoot: doc2, totalPages: 1 }).length, 0, '素の列境界がない独立2枠はTableに誤結合しないこと')
 })
 
+test('frames: 角に2pt以内の隙間や同軸1pt割れがあっても枠線として閉じ、孤立縦線がVBoxを塞がない', () => {
+  // 左辺 x=34、上辺・下辺は x=36..480 と 481..559（角が2pt空き、途中が1pt割れ）、右辺 x=559
+  const graphics = [
+    { id: 'l1', kind: 'rect', label: '矩形', left: 34, top: 100, right: 34.5, bottom: 200, fillColor: '#4b5563', strokeColor: 'none' },
+    { id: 'r1', kind: 'rect', label: '矩形', left: 558.5, top: 100, right: 559, bottom: 200, fillColor: '#4b5563', strokeColor: 'none' },
+    { id: 't1', kind: 'rect', label: '矩形', left: 36, top: 100, right: 480, bottom: 100.5, fillColor: '#4b5563', strokeColor: 'none' },
+    { id: 't2', kind: 'rect', label: '矩形', left: 481, top: 100, right: 559, bottom: 100.5, fillColor: '#4b5563', strokeColor: 'none' },
+    { id: 'b1', kind: 'rect', label: '矩形', left: 36, top: 199.5, right: 559, bottom: 200, fillColor: '#4b5563', strokeColor: 'none' },
+  ]
+  const strings = [
+    { id: 'f1', kind: 'string', label: '品名A', left: 50, top: 120, right: 120, bottom: 132, lineHeight: 12 },
+    { id: 'f2', kind: 'string', label: '1,000', left: 490, top: 120, right: 540, bottom: 132, lineHeight: 12 },
+    { id: 'f3', kind: 'string', label: '品名B', left: 50, top: 160, right: 120, bottom: 172, lineHeight: 12 },
+    { id: 'f4', kind: 'string', label: '2,000', left: 490, top: 160, right: 540, bottom: 172, lineHeight: 12 },
+  ]
+  const pageRoot = buildLayout(strings, graphics, { width: 595, height: 300 }, 1, { gridSize: 1 })
+  const docRoot = createDocumentRoot(new Map([[1, pageRoot]]), 1)
+  const tables = selectNodes(docRoot, '/page#1//table', { docRoot, totalPages: 1 })
+  assert.equal(tables.length, 1, '外枠が閉じて中の2行がTableとして検出されること')
+  assert.equal((tables[0].children ?? []).filter(c => c.kind === 'tr').length, 2)
+
+  // アンチエイリアス由来の3層密着太線（0.48pt×3）で極小枠線や未吸収太線が発生しないこと
+  const aaGraphics = [
+    { id: 'at1', kind: 'rect', label: '矩形', left: 100, top: 31.67, right: 300, bottom: 32.15, fillColor: '#d6d6d6', strokeColor: 'none' },
+    { id: 'at2', kind: 'rect', label: '矩形', left: 99, top: 32.15, right: 301, bottom: 32.63, fillColor: '#666666', strokeColor: 'none' },
+    { id: 'at3', kind: 'rect', label: '矩形', left: 100, top: 32.63, right: 300, bottom: 33.11, fillColor: '#adadad', strokeColor: 'none' },
+    { id: 'ab1', kind: 'rect', label: '矩形', left: 99, top: 65.74, right: 301, bottom: 66.70, fillColor: '#666666', strokeColor: 'none' },
+    { id: 'al1', kind: 'rect', label: '矩形', left: 98.52, top: 33.11, right: 99.00, bottom: 65.74, fillColor: '#adadad', strokeColor: 'none' },
+    { id: 'al2', kind: 'rect', label: '矩形', left: 99.00, top: 32.63, right: 99.48, bottom: 65.74, fillColor: '#666666', strokeColor: 'none' },
+    { id: 'al3', kind: 'rect', label: '矩形', left: 99.48, top: 33.11, right: 99.96, bottom: 65.74, fillColor: '#d6d6d6', strokeColor: 'none' },
+    { id: 'ar1', kind: 'rect', label: '矩形', left: 300.04, top: 33.11, right: 300.52, fillColor: '#adadad', bottom: 65.74, strokeColor: 'none' },
+    { id: 'ar2', kind: 'rect', label: '矩形', left: 300.52, top: 32.63, right: 301.00, fillColor: '#666666', bottom: 65.74, strokeColor: 'none' },
+    { id: 'ar3', kind: 'rect', label: '矩形', left: 301.00, top: 33.11, right: 301.48, fillColor: '#d6d6d6', bottom: 65.74, strokeColor: 'none' },
+  ]
+  const aaStrings = [
+    { id: 'as1', kind: 'string', label: 'F3', left: 140, top: 44, right: 160, bottom: 56, lineHeight: 12 },
+    { id: 'as2', kind: 'string', label: 'オフィス備品発注', left: 170, top: 44, right: 270, bottom: 56, lineHeight: 12 },
+  ]
+  const aaRoot = buildLayout(aaStrings, aaGraphics, { width: 400, height: 120 }, 1, { gridSize: 0 })
+  const aaDoc = createDocumentRoot(new Map([[1, aaRoot]]), 1)
+  const aaFrames = selectNodes(aaDoc, '/page#1//frame', { docRoot: aaDoc, totalPages: 1 })
+  const aaRects = selectNodes(aaDoc, '/page#1//rect', { docRoot: aaDoc, totalPages: 1 })
+  assert.equal(aaFrames.length, 1, '多重アンチエイリアス線から単一の枠線だけが作られること')
+  assert.equal(aaRects.length, 0, '枠線を構成した多重太線がすべて吸収されること')
+})
+
 let passed = 0
 for (const { name, fn } of tests) {
   try {
