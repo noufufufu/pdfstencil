@@ -39,16 +39,16 @@ const gridVariants = computed(() => {
     snapOptions: props.simplifyOptions,
   })
 })
-function formatVariantSizes(sizes) {
-  return sizes.map(g => (g === 0 ? '0' : String(g))).join('/') + 'pt'
+function formatVariantSize(gridSize) {
+  return gridSize ? `${gridSize}pt` : '0pt'
 }
 function gridVariantTitle(v) {
   const sizes = v.gridSizes.map(g => (g ? `${g}pt` : 'OFF')).join(', ')
   return [
-    `代表グリッド: ${v.gridSize ? `${v.gridSize}pt` : 'OFF'} (同構造: ${sizes})`,
+    `最小グリッド: ${v.gridSize ? `${v.gridSize}pt` : 'OFF'} (同構成: ${sizes})`,
     `Table: ${v.tables.length ? v.tables.join(', ') : 'なし'}`,
     `Repeat: ${v.repeats.length ? v.repeats.map(n => `${n}件`).join(', ') : 'なし'}`,
-    `枠線: ${v.frames}`,
+    `HBox: ${v.totalHbox} (表内 ${v.tableInnerHbox}) / 表内段落: ${v.tableInnerText} / 枠線: ${v.frames}`,
   ].join('\n')
 }
 const showGuides = ref(true)
@@ -603,8 +603,9 @@ async function selectPathOnPage(path) {
                 :title="gridVariantTitle(v)"
                 @click="emit('update:grid-size', v.gridSize)"
               >
-                <span class="grid-variant-pt">{{ formatVariantSizes(v.gridSizes) }}</span>
+                <span class="grid-variant-pt">{{ formatVariantSize(v.gridSize) }}</span>
                 <span class="grid-variant-summary">{{ v.summary }}</span>
+                <span v-if="v.detailTag" class="grid-variant-detail">{{ v.detailTag }}</span>
               </button>
             </div>
             <template v-if="viewMode === 'simplified'">

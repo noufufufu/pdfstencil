@@ -198,24 +198,56 @@ export function buildLayout(
   return stripInternalFlags(typed)
 }
 
-/** レイアウト木から Table（行×列）・Repeat（件数）・枠線数の構造要約を作る */
+/** レイアウト木から Table（外形＋内部構成）・Repeat・HBox・枠線数の構造要約を作る */
 export function summarizeLayoutStructure(root) {
   const tables = []
+  const tableDetails = []
   const repeats = []
+  const repeatDetails = []
   let frames = 0
+  let totalHbox = 0
+  let tableInnerHbox = 0
+  let tableInnerText = 0
+  let tableInnerStrings = 0
+
+  function countInside(node) {
+    let hb = 0
+    let tx = 0
+    let str = 0
+    function scan(cur) {
+      if (!cur) return
+      if (cur.kind === 'hbox') hb++
+      else if (cur.kind === 'text') tx++
+      else if (cur.kind === 'string') str++
+      for (const c of cur.children ?? []) scan(c)
+    }
+    scan(node)
+    return { hb, tx, str }
+  }
 
   function walk(node) {
     if (!node) return
+    if (node.kind === 'hbox') totalHbox++
     if (node.kind === 'table') {
       const trs = (node.children ?? []).filter(c => c.kind === 'tr')
-      const maxCols = trs.reduce(
-        (max, tr) => Math.max(max, (tr.children ?? []).filter(c => c.kind === 'td').length),
-        0,
-      )
+      let maxCols = 0
+      let tdTotal = 0
+      for (const tr of trs) {
+        const cols = (tr.children ?? []).filter(c => c.kind === 'td').length
+        if (cols > maxCols) maxCols = cols
+        tdTotal += cols
+      }
+      const inner = countInside(node)
+      tableInnerHbox += inner.hb
+      tableInnerText += inner.tx
+      tableInnerStrings += inner.str
       tables.push(`${trs.length}×${maxCols}`)
+      tableDetails.push(`${trs.length}×${maxCols}:${tdTotal}:${inner.hb}:${inner.tx}:${inner.str}`)
     } else if (node.kind === 'repeat') {
       const groups = (node.children ?? []).filter(c => c.kind === 'group')
+      const groupSizes = groups.map(g => (g.children ?? []).filter(c => !c.isUnpainted).length).join('.')
       repeats.push(groups.length)
+      repeatDetails.push(`${groups.length}:${groupSizes}`)
     }
     if (node.kind === 'frame' || node.border) frames++
     for (const child of node.children ?? []) walk(child)
@@ -233,16 +265,24 @@ export function summarizeLayoutStructure(root) {
   const hasStructured = tables.length > 0 || repeats.length > 0
   return {
     tables,
+    tableDetails,
     repeats,
     frames,
-    signature: hasStructured ? `T:${tables.join(',')}|R:${repeats.join(',')}` : `F:${frames}`,
+    totalHbox,
+    tableInnerHbox,
+    tableInnerText,
+    tableInnerStrings,
+    signature: hasStructured
+      ? `T:${tableDetails.join(',')}|R:${repeatDetails.join(',')}|H:${totalHbox}`
+      : `F:${frames}|H:${totalHbox}`,
     summary: parts.join(' '),
   }
 }
 
 /**
- * 複数の gridSize 候補で buildLayout を試し、構造要約（Table / Repeat / 枠線）が
- * 変化する代表的な切り出しバリエーションだけを重複排除して返す。
+ * 複数の gridSize 候補で buildLayout を試し、表の数・内部構成・Repeat・HBox が
+ * 変化する境界のバリエーションだけを重複排除して返す。
+ * 同一構成になる gridSize 群では、最小の変化（最小の gridSize）を代表値として採用する。
  */
 export function collectGridVariants(
   rawStrings,
@@ -251,9 +291,10 @@ export function collectGridVariants(
   pageNumber,
   { gridSteps = [0, 1, 2, 3, 5], pipeline, snapOptions } = {},
 ) {
+  const orderedSteps = [...gridSteps].sort((a, b) => a - b)
   const bySig = new Map()
   const variants = []
-  for (const gridSize of gridSteps) {
+  for (const gridSize of orderedSteps) {
     const built = buildLayout(rawStrings, rawGraphics, viewport, pageNumber, {
       gridSize,
       pipeline,
@@ -273,5 +314,23 @@ export function collectGridVariants(
       variants.push(entry)
     }
   }
+
+  // 同じ summary 表示が複数候補にあるときだけ、内部構成の差分（HBox/段落/文字数）を短い補足として添える
+  const summaryCounts = new Map()
+  for (const v of variants) summaryCounts.set(v.summary, (summaryCounts.get(v.summary) ?? 0) + 1)
+  for (const v of variants) {
+    if ((summaryCounts.get(v.summary) ?? 0) <= 1) {
+      v.detailTag = ''
+      continue
+    }
+    const peers = variants.filter(p => p.summary === v.summary)
+    const tags = []
+    if (new Set(peers.map(p => p.totalHbox)).size > 1) tags.push(`H${v.totalHbox}`)
+    if (new Set(peers.map(p => p.tableInnerText)).size > 1) tags.push(`段${v.tableInnerText}`)
+    if (new Set(peers.map(p => p.tableInnerStrings)).size > 1) tags.push(`文${v.tableInnerStrings}`)
+    if (!tags.length && new Set(peers.map(p => p.tableInnerHbox)).size > 1) tags.push(`内H${v.tableInnerHbox}`)
+    v.detailTag = tags.join(' ')
+  }
+
   return variants
 }

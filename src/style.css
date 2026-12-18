@@ -323,7 +323,9 @@ nav strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; fon
 }
 .grid-variant-pt { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 600; }
 .grid-variant-summary { color: #52667b; }
+.grid-variant-detail { font-size: .68rem; color: #64748b; padding: 0 4px; border-radius: 4px; background: #eef2f6; }
 .grid-variant-chip[aria-pressed="true"] .grid-variant-summary { color: #1d4ed8; }
+.grid-variant-chip[aria-pressed="true"] .grid-variant-detail { color: #153f78; background: #c5dcfb; }
 .snap-check { display: inline-flex; align-items: center; gap: 4px; color: #24394f; }
 .snap-stats { margin-left: auto; color: #52667b; font-variant-numeric: tabular-nums; }
 

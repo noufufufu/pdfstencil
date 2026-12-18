@@ -313,6 +313,9 @@ test('collectGridVariants: 同構造のgridSizeを1候補へ畳み、構造変�
   assert.equal(variants[0].gridSize, 0)
   assert.deepEqual(variants[0].tables, ['2×3'])
   assert.ok(variants.some(v => v.tables.join(',') === '2×2'), '大きいgridでの構造変化候補も抽出されること')
+  for (const v of variants) {
+    assert.equal(v.gridSize, Math.min(...v.gridSizes), '各候補の代表値は最小のgridSizeになること')
+  }
 })
 
 let passed = 0
