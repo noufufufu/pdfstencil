@@ -75,7 +75,10 @@ export function buildLayout(
     const paths = graphics.filter(box => box.kind === 'path')
     const slenderPaths = paths.filter(isSlenderPath)
     const otherPaths = paths.filter(box => !isSlenderPath(box))
-    rawShapes = [...joinAdjacent(otherPaths), ...slenderPaths, ...graphics.filter(box => box.kind !== 'path')]
+    const otherGraphics = graphics.filter(box => box.kind !== 'path')
+    const rawVerticalLines = [...otherGraphics.filter(box => box.kind === 'rule'), ...slenderPaths].filter(box => !box.isHorizontal)
+    const rawRects = otherGraphics.filter(box => box.kind === 'rect' && !box.isThickLine && box.area > 0)
+    rawShapes = [...joinAdjacent(otherPaths, rawVerticalLines, rawRects), ...slenderPaths, ...otherGraphics]
     adjacentStrings = joinAdjacent(strings)
   } else {
     rawShapes = graphics

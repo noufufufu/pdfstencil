@@ -9,6 +9,7 @@ import {
   groupRepeatingBlocks,
   splitRuns,
 } from '../src/layout/index.js'
+import { joinAdjacent } from '../src/layout/joinAdjacent.js'
 import { evaluateStencil } from '../src/stencil.js'
 import { createExprFromPdfNode } from '../src/stencilTree.js'
 import { graphicsCollector } from '../src/primitives.js'
@@ -478,6 +479,37 @@ test('primitives: 枠線つき矩形(rect)はストローク中心線BBになり
   const tables = selectNodes(docRoot, '/page#1//table', { docRoot, totalPages: 1 })
   assert.equal(tables.length, 1, '隣接する枠線つき矩形グリッドがgrid=0でTable化されること')
   assert.equal((tables[0].children ?? []).filter(c => c.kind === 'tr').length, 2)
+})
+
+test('joinAdjacent(path): 句読点つきアウトライン文字は結合しつつ、段差パス連鎖の縦膨張・枠跨ぎ・大図形による小文字吸収を防ぐ', () => {
+  // 1) アウトライン文字「漢、漢」（h=10 + h=2 + h=10）は 1 本に結合されること
+  const textPaths = [
+    new Box({ id: 'g1', kind: 'path', label: 'パス', left: 10, top: 100, right: 20, bottom: 110, children: [] }),
+    new Box({ id: 'g2', kind: 'path', label: 'パス', left: 22, top: 108, right: 24, bottom: 110, children: [] }),
+    new Box({ id: 'g3', kind: 'path', label: 'パス', left: 30, top: 100, right: 40, bottom: 110, children: [] }),
+  ]
+  const joinedText = joinAdjacent(textPaths)
+  assert.equal(joinedText.length, 1, '漢、漢が1つのパスに結合されること')
+
+  // 2) 下端が階段状に 10pt ずつズレる図形列（h=24）が雪だるま式に縦膨張しないこと
+  const stairs = [
+    new Box({ id: 'd1', kind: 'path', label: 'パス', left: 10, top: 100, right: 34, bottom: 124, children: [] }),
+    new Box({ id: 'd2', kind: 'path', label: 'パス', left: 36, top: 110, right: 60, bottom: 134, children: [] }),
+    new Box({ id: 'd3', kind: 'path', label: 'パス', left: 62, top: 120, right: 86, bottom: 144, children: [] }),
+    new Box({ id: 'd4', kind: 'path', label: 'パス', left: 88, top: 130, right: 112, bottom: 154, children: [] }),
+  ]
+  const joinedStairs = joinAdjacent(stairs)
+  assert.ok(Math.max(...joinedStairs.map(b => b.height)) <= 30, '階段状パスの連鎖で縦幅が暴走膨張しないこと')
+
+  // 3) 背の高いタブ（h=48）と横の小文字（h=8）、および枠・縦罫線を挟んだ別領域のパスを結合しないこと
+  const tabAndText = [
+    new Box({ id: 't1', kind: 'path', label: 'パス', left: 0, top: 200, right: 20, bottom: 248, children: [] }),
+    new Box({ id: 't2', kind: 'path', label: 'パス', left: 30, top: 240, right: 38, bottom: 248, children: [] }),
+    new Box({ id: 't3', kind: 'path', label: 'パス', left: 40, top: 240, right: 48, bottom: 248, children: [] }),
+  ]
+  const container = new Box({ id: 'r1', kind: 'rect', label: '矩形', left: 28, top: 230, right: 100, bottom: 260 })
+  const joinedBlocked = joinAdjacent(tabAndText, [], [container])
+  assert.equal(joinedBlocked.length, 2, '左端タブと枠内テキストが結合されず2塊に分かれること')
 })
 
 let passed = 0

@@ -15,23 +15,37 @@ function firstCandidate(indices, boxes, x, edge = 'left') {
   return start
 }
 
-function joinPathsOnBottom(boxes, byLeft, connect) {
+const MAX_BASELINE_PATH_HEIGHT = 36
+
+function joinPathsOnBottom(boxes, byLeft, connect, separators, containers, baseHeights) {
   const byRight = byLeft.toSorted((a, b) => boxes[a].right - boxes[b].right)
 
-  // Evaluate each pair from its taller path, which supplies both distance limits.
+  // Evaluate each pair from its taller path, bounded by its original single-glyph height so it cannot snowball vertically.
   function connectNearby(index, candidates, edge, anchor) {
     const a = boxes[index]
+    const baseH = baseHeights.get(a) ?? a.height
+    if (baseH > MAX_BASELINE_PATH_HEIGHT) return
     const height = a.height
-    const tolerance = height * RATIO.PATH_BASELINE
-    const start = firstCandidate(candidates, boxes, anchor - height, edge)
+    const tolerance = baseH * RATIO.PATH_BASELINE
+    const maxSpan = baseH * (1 + RATIO.EDGE)
+    const maxGap = Math.min(baseH, height)
+    const start = firstCandidate(candidates, boxes, anchor - maxGap, edge)
     for (let j = start; j < candidates.length; j++) {
       const candidate = candidates[j]
       const b = boxes[candidate]
-      if (b[edge] > anchor + height) break
-      if (!near(a.bottom, b.bottom, tolerance) || b.height > height) continue
+      if (b[edge] > anchor + maxGap) break
+      if (b.height > height || !near(a.bottom, b.bottom, tolerance)) continue
+      // 文字列の横連結で縦幅が雪だるま式に膨張するのを防ぐ
+      const unionHeight = Math.max(a.bottom, b.bottom) - Math.min(a.top, b.top)
+      if (unionHeight > maxSpan) continue
+      // すでに横長に結合された小サイズ行を背の高い図形・見出しへ吸い込まない
+      if (b.width > b.height * 2 && b.height < baseH * 0.5) continue
       const left = edge === 'left' ? a : b
       const right = edge === 'left' ? b : a
-      if (left.left < right.left && left.right < right.right) connect(index, candidate)
+      if (left.left < right.left && left.right < right.right &&
+          !crossesVerticalSeparator(left, right, separators, containers)) {
+        connect(index, candidate)
+      }
     }
   }
   for (const index of byLeft) {
@@ -40,14 +54,14 @@ function joinPathsOnBottom(boxes, byLeft, connect) {
   }
 }
 
-function mergeGroup(group) {
+function mergeGroup(group, baseHeights) {
   group.sort(Box.byLeft)
   const first = group[0]
   const id = first.id.startsWith('joined/') ? first.id : 'joined/' + first.id
   const bounds = Box.unionBounds(group)
   const em = Math.min(...group.map(box => box.em))
   if (first.kind === 'path') {
-    return new Box({
+    const merged = new Box({
       id,
       kind: 'path',
       label: first.label,
@@ -55,11 +69,15 @@ function mergeGroup(group) {
       emHeight: em,
       children: group.flatMap(box => box.children ?? []),
     })
+    if (baseHeights) {
+      baseHeights.set(merged, Math.max(...group.map(box => baseHeights.get(box) ?? box.height)))
+    }
+    return merged
   }
   return first.with({ id, ...bounds, label: group.map(box => box.label).join(''), lineHeight: em })
 }
 
-function mergeConnected(boxes, link) {
+function mergeConnected(boxes, link, baseHeights) {
   const parents = boxes.map((_, index) => index)
   function root(index) {
     while (parents[index] !== index) {
@@ -79,7 +97,7 @@ function mergeConnected(boxes, link) {
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(box)
   })
-  return Array.from(groups.values(), group => group.length === 1 ? group[0] : mergeGroup(group))
+  return Array.from(groups.values(), group => group.length === 1 ? group[0] : mergeGroup(group, baseHeights))
 }
 
 /** 2 つの要素の間に垂直罫線・太線や矩形の境界が挟まっているか */
@@ -100,7 +118,7 @@ function crossesVerticalSeparator(a, b, separators, containers) {
   return false
 }
 
-function linkAdjacent(boxes, connect, separators, containers) {
+function linkAdjacent(boxes, connect, separators, containers, baseHeights) {
   const indices = Array.from(boxes.keys()).filter(index => boxes[index].height > 0)
   const byLeft = indices.toSorted((a, b) => boxes[a].left - boxes[b].left)
   for (const index of byLeft) {
@@ -122,14 +140,15 @@ function linkAdjacent(boxes, connect, separators, containers) {
       }
     }
   }
-  if (boxes[0].kind === 'path') joinPathsOnBottom(boxes, byLeft, connect)
+  if (boxes[0].kind === 'path') joinPathsOnBottom(boxes, byLeft, connect, separators, containers, baseHeights)
 }
 
 /** 水平に隣接する文字列やパスを 1 つの Box に結合する */
 export function joinAdjacent(boxes, separators = [], containers = []) {
+  const baseHeights = new WeakMap()
   // A merged box can be close enough to a new neighbor on the next pass.
   while (boxes.length > 1) {
-    const next = mergeConnected(boxes, connect => linkAdjacent(boxes, connect, separators, containers))
+    const next = mergeConnected(boxes, connect => linkAdjacent(boxes, connect, separators, containers, baseHeights), baseHeights)
     if (next.length === boxes.length) break
     boxes = next
   }
