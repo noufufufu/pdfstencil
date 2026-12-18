@@ -318,6 +318,73 @@ test('collectGridVariants: 同構造のgridSizeを1候補へ畳み、構造変�
   }
 })
 
+test('horizontalBoxes: 1行枠の内側ギャップが上下のTable列境界と一致するときだけ透過結合する', () => {
+  const strings = []
+  const graphics = []
+  let sid = 0
+  let gid = 0
+  const addStr = (label, left, top, right, bottom) => {
+    strings.push({ id: `u${++sid}`, kind: 'string', label, left, top, right, bottom, lineHeight: bottom - top })
+  }
+  const addRect = (left, top, right, bottom, fillColor = '#f3f4f6') => {
+    graphics.push({ id: `gr${++gid}`, kind: 'rect', label: '矩形', left, top, right, bottom, fillColor, strokeColor: 'none' })
+  }
+
+  // ヘッダー行: 左3列(項目・数量・単位)が1枚の背景rectに包まれている
+  addRect(34, 100, 394, 124, '#4b5563')
+  addStr('項目', 155, 106, 177, 118)
+  addStr('数量', 311, 106, 333, 118)
+  addStr('単位', 359, 106, 381, 118)
+  addRect(394, 100, 467, 124, '#4b5563')
+  addStr('単価', 419, 106, 442, 118)
+  addRect(467, 100, 559, 124, '#4b5563')
+  addStr('小計', 502, 106, 525, 118)
+
+  // データ行1: 5列すべて素の境界あり
+  addStr('デスクチェア', 41, 134, 150, 146)
+  addStr('5', 318, 134, 326, 146)
+  addStr('脚', 364, 134, 376, 146)
+  addStr('45,000', 425, 134, 461, 146)
+  addStr('45,000', 517, 134, 552, 146)
+
+  // データ行2: 右2列(単価・小計)が1枚の背景rectに包まれている（format3型）
+  addRect(34, 160, 297, 184)
+  addStr('昇降式デスク', 41, 166, 140, 178)
+  addRect(297, 160, 345, 184)
+  addStr('5', 318, 166, 326, 178)
+  addRect(345, 160, 394, 184)
+  addStr('台', 364, 166, 376, 178)
+  addRect(394, 160, 559, 184)
+  addStr('80,000', 425, 166, 461, 178)
+  addStr('80,000', 517, 166, 552, 178)
+
+  const pageRoot = buildLayout(strings, graphics, { width: 595, height: 400 }, 1)
+  const docRoot = createDocumentRoot(new Map([[1, pageRoot]]), 1)
+  const tables = selectNodes(docRoot, '/page#1/table', { docRoot, totalPages: 1 })
+  assert.equal(tables.length, 1, 'ヘッダー行とデータ行が1つのTableにまとまること')
+  const trs = (tables[0].children ?? []).filter(c => c.kind === 'tr')
+  assert.equal(trs.length, 3, 'ヘッダー+データ2行の3行になること')
+  for (const tr of trs) {
+    assert.equal((tr.children ?? []).filter(c => c.kind === 'td').length, 5, '全行5列に揃うこと')
+  }
+
+  // 独立した2枚の1行枠（素の列境界がどの行にもない）は勝手にTableにならないこと
+  const g2 = [
+    { id: 'b1', kind: 'rect', label: '矩形', left: 40, top: 50, right: 300, bottom: 80, fillColor: '#eee', strokeColor: '#000' },
+    { id: 'b2', kind: 'rect', label: '矩形', left: 40, top: 90, right: 300, bottom: 120, fillColor: '#eee', strokeColor: '#000' },
+  ]
+  const s2 = [
+    { id: 'x0', kind: 'string', label: 'タイトル', left: 10, top: 10, right: 380, bottom: 24, lineHeight: 14 },
+    { id: 'x1', kind: 'string', label: '宛先', left: 50, top: 58, right: 80, bottom: 70, lineHeight: 12 },
+    { id: 'x2', kind: 'string', label: '山田太郎', left: 140, top: 58, right: 200, bottom: 70, lineHeight: 12 },
+    { id: 'x3', kind: 'string', label: '住所', left: 50, top: 98, right: 80, bottom: 110, lineHeight: 12 },
+    { id: 'x4', kind: 'string', label: '東京都渋谷区', left: 140, top: 98, right: 220, bottom: 110, lineHeight: 12 },
+  ]
+  const root2 = buildLayout(s2, g2, { width: 400, height: 200 }, 1)
+  const doc2 = createDocumentRoot(new Map([[1, root2]]), 1)
+  assert.equal(selectNodes(doc2, '/page#1/table', { docRoot: doc2, totalPages: 1 }).length, 0, '素の列境界がない独立2枠はTableに誤結合しないこと')
+})
+
 let passed = 0
 for (const { name, fn } of tests) {
   try {

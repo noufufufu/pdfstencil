@@ -25,11 +25,9 @@ function pickHBoxGaps(valid, stagedHBox) {
   return [best]
 }
 
-/** セル内の描画要素から横方向の隙間（gap / seam）と実体範囲を抽出する */
-function analyzeCell(cell) {
-  const occupied = cell.occupiedChildren()
+function analyzeOccupied(occupied) {
   if (!occupied.length) {
-    return { cell, innerBB: null, gaps: [], minEntityRight: Infinity, maxEntityLeft: -Infinity }
+    return { innerBB: null, gaps: [], minEntityRight: Infinity, maxEntityLeft: -Infinity }
   }
   const byLeft = occupied.toSorted(Box.byLeft)
   let { left, top, right, bottom } = byLeft[0]
@@ -40,10 +38,10 @@ function analyzeCell(cell) {
     bottom = Math.max(bottom, box.bottom)
     const explicit = box.hasExplicitBoundary
     if (box.left > right) {
-      gaps.push({ start: right, end: box.left, seam: false })
+      gaps.push({ start: right, end: box.left, seam: false, explicitEdge: rightExplicit || explicit })
     } else if (rightExplicit && explicit && near(box.left, right, PT.CONTACT)) {
       const cut = (right + box.left) / 2
-      gaps.push({ start: cut, end: cut, seam: true })
+      gaps.push({ start: cut, end: cut, seam: true, explicitEdge: true })
     }
     if (box.right > right) {
       right = box.right
@@ -59,7 +57,58 @@ function analyzeCell(cell) {
     minEntityRight = Math.min(minEntityRight, box.right)
     maxEntityLeft = Math.max(maxEntityLeft, box.left)
   }
-  return { cell, innerBB: { left, top, right, bottom }, gaps, minEntityRight, maxEntityLeft }
+  return { innerBB: { left, top, right, bottom }, gaps, minEntityRight, maxEntityLeft }
+}
+
+/** 1 行の横並び要素（2 個以上）だけを内包する frame / 非太線 rect かを判定し、透過展開情報を返す */
+function unwrapSingleLineContainer(box) {
+  if (!box || box.isVBox) return null
+  if (box.kind !== 'frame' && !(box.kind === 'rect' && !box.isThickLine)) return null
+  const unwrapped = compressBoxes(box)
+  if (unwrapped.isVBox) return null
+  const occupied = unwrapped.occupiedChildren()
+  if (occupied.length < 2) return null
+
+  const byTop = occupied.toSorted(Box.readingOrder)
+  let maxBottom = byTop[0].bottom
+  for (const item of byTop.slice(1)) {
+    if (item.top > maxBottom + PT.CONTACT) return null
+    if (item.bottom > maxBottom) maxBottom = item.bottom
+  }
+  return { container: unwrapped, members: occupied, style: unwrapped.styleAttributes() }
+}
+
+/** セル内の描画要素から横方向の隙間（gap / seam）と実体範囲を抽出する */
+function analyzeCell(cell) {
+  const occupied = cell.occupiedChildren()
+  const raw = analyzeOccupied(occupied)
+
+  let hasTransparent = false
+  const expanded = []
+  for (const box of occupied) {
+    const info = unwrapSingleLineContainer(box)
+    if (info) {
+      expanded.push(...info.members)
+      hasTransparent = true
+    } else {
+      expanded.push(box)
+    }
+  }
+
+  if (!hasTransparent) {
+    return { cell, ...raw, rawGaps: raw.gaps, rawMinEntityRight: raw.minEntityRight, rawMaxEntityLeft: raw.maxEntityLeft }
+  }
+  const trans = analyzeOccupied(expanded)
+  return {
+    cell,
+    innerBB: raw.innerBB,
+    gaps: trans.gaps,
+    minEntityRight: trans.minEntityRight,
+    maxEntityLeft: trans.maxEntityLeft,
+    rawGaps: raw.gaps,
+    rawMinEntityRight: raw.minEntityRight,
+    rawMaxEntityLeft: raw.maxEntityLeft,
+  }
 }
 
 /** 2 行の間で共通して縦に貫通できる列分割ギャップを求める */
@@ -70,10 +119,10 @@ function intersectGaps(a, b) {
     const start = Math.max(a[i].start, b[j].start)
     const end = Math.min(a[i].end, b[j].end)
     if (start < end) {
-      result.push({ start, end, seam: false })
-    } else if (start <= end + PT.ALIGN && (a[i].seam || b[j].seam)) {
+      result.push({ start, end, seam: false, explicitEdge: Boolean(a[i].explicitEdge || b[j].explicitEdge) })
+    } else if (start <= end + PT.ALIGN && (a[i].seam || b[j].seam || (a[i].explicitEdge && b[j].explicitEdge))) {
       const cut = (start + end) / 2
-      result.push({ start: cut, end: cut, seam: true })
+      result.push({ start: cut, end: cut, seam: true, explicitEdge: true })
     }
     if (a[i].end < b[j].end) i++
     else j++
@@ -171,15 +220,33 @@ function buildTableCell(cellId, label, analyses, cuts) {
     const rowTop = rowIndex === 0 ? top : cell.top
     const rowBottom = rowIndex === analyses.length - 1 ? bottom : cell.bottom
     const bounds = { left, top: rowTop, right, bottom: rowBottom }
-    const { cells, outsideCells } = divideHorizontally(cell.children ?? [], bounds, cuts, (x, cLeft, cTop, cRight, cBottom) => new Box({
+    const splitContainers = []
+    const rowChildren = []
+    for (const child of cell.children ?? []) {
+      const cutInside = cuts.some(cut => cut > child.left + PT.ALIGN && cut < child.right - PT.ALIGN)
+      const info = cutInside ? unwrapSingleLineContainer(child) : null
+      if (info) {
+        rowChildren.push(...info.members)
+        splitContainers.push({ left: child.left, right: child.right, style: info.style })
+      } else {
+        rowChildren.push(child)
+      }
+    }
+    const { cells, outsideCells } = divideHorizontally(rowChildren, bounds, cuts, (x, cLeft, cTop, cRight, cBottom) => new Box({
       id: rowId + '/td/' + x,
       kind: 'td',
       label: 'td#' + y + '-' + x,
       left: cLeft, top: cTop, right: cRight, bottom: cBottom,
       children: [],
     }))
+    const styledCells = splitContainers.length
+      ? cells.map(td => {
+        const inherited = splitContainers.find(sc => td.centerX >= sc.left - PT.ALIGN && td.centerX <= sc.right + PT.ALIGN)
+        return inherited && Object.keys(inherited.style).length ? td.with(inherited.style) : td
+      })
+      : cells
     outsideTable.push(...outsideCells)
-    return new Box({ id: rowId, kind: 'tr', label: 'tr#' + y, ...cell.styleAttributes(), ...bounds, children: cells })
+    return new Box({ id: rowId, kind: 'tr', label: 'tr#' + y, ...cell.styleAttributes(), ...bounds, children: styledCells })
   })
   const table = new Box({ id: tableId, kind: 'table', label: 'Table', left, top, right, bottom, children: rows })
   return new Box({
@@ -306,12 +373,21 @@ function selectTableRuns(analyses) {
       if (rowGaps[0] > Math.max(restMed * 2.5, 20)) continue
     }
 
+    // 各列境界が少なくとも 1 行の「枠を透過しない素のギャップ」で裏付けられていること（独立した 2 枠同士の誤結合防止）
+    const slice = analyses.slice(start, end)
+    const backedShared = shared.filter(gap =>
+      slice.some(row => row.rawGaps.some(rg => Math.max(gap.start, rg.start) <= Math.min(gap.end, rg.end) + PT.ALIGN)),
+    )
+    if (!backedShared.length) continue
+    // 行全体が 1 枚の単一枠（rawGaps なし）を透過して巻き込むのは、3 列以上（境界 2 本以上）の明確な表のみに限定する
+    if (backedShared.length < 2 && slice.some(row => !row.rawGaps.length)) continue
+
     candidates.push({
       start,
       end,
-      shared,
+      shared: backedShared,
       rowCount,
-      score: shared.length * rowCount,
+      score: backedShared.length * rowCount,
     })
   }
 
@@ -360,7 +436,7 @@ function divideVBoxChildren(vbox, { enableHBox = true, enableTable = true, stage
       i = run.end
     } else {
       const first = analyses[i]
-      const valid = enableHBox ? validGaps(first.gaps, first.minEntityRight, first.maxEntityLeft) : []
+      const valid = enableHBox ? validGaps(first.rawGaps, first.rawMinEntityRight, first.rawMaxEntityLeft) : []
       if (valid.length) {
         const chosen = pickHBoxGaps(valid, stagedHBox)
         resultCells.push(buildHBoxCell(cellId, label, first, chosen, { emitGaps }))
